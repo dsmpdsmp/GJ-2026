@@ -52,6 +52,7 @@ var swift_t := 0.0      # зелье стремительности или ма�
 var ti := 0.0
 var tele := 0.0
 var dieT := 0.0
+var wet := false   # стоит в луже (для брызг при входе)
 var spr: Sprite2D
 var mat: ShaderMaterial
 
