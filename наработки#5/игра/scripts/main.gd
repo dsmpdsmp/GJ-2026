@@ -31,12 +31,6 @@ var unit_shader: Shader
 var texs := {}
 var room := ""
 var info := {}
-var surf: Image = null   # карта поверхностей (клетка 3 ед.): 0 камень, 1 земля, 2 паркет, 3 лужа
-# шаги ведущего героя: высота тона, громкость (дБ), интервал между шагами (с). Тяжёлые в латах ниже и громче, лёгкие выше и тише
-const STEP := {"fighter": [0.80, 3.0, 0.32], "paladin": [0.76, 4.0, 0.34], "barbarian": [0.86, 2.5, 0.31], "cleric": [0.95, 0.0, 0.30],
-	"ranger": [1.08, -3.0, 0.28], "mage": [1.04, -4.0, 0.30], "necro": [0.98, -5.0, 0.30], "rogue": [1.18, -8.0, 0.26]}
-var step_t := 0.0
-var step_i := 0
 var walk: Image
 var lightm: Image
 var astar: AStarGrid2D
@@ -85,7 +79,6 @@ var bot_t := 0.0
 var bot_stuck := 0.0
 var shot_i := 0
 var shot_dir := ""
-var bot_party := ""   # партия автоигрока: аргумент party=a,b,c,d или переменная BOT_PARTY
 var bot_goal = null
 var kb_aim := false
 var kt := 0
@@ -122,11 +115,9 @@ func later(t: float, f: Callable) -> void:
 func _ready() -> void:
 	for a in OS.get_cmdline_user_args():
 		if a.begins_with("bot="): bot = true; shot_dir = a.substr(4)
-		if a.begins_with("party="): bot_party = a.substr(6)
-		if a.begins_with("shopshot="): shopshot = a.substr(9)
 	R_ = JSON.parse_string(FileAccess.get_file_as_string("res://assets/rooms.json"))
 	unit_shader = load("res://shaders/unit.gdshader")
-	for n in ["hit", "swing", "bolt", "boom", "dice", "ok", "fail", "blip", "door", "amb", "step_concrete1", "step_concrete2", "step_concrete3", "step_concrete4", "step_grass", "step_parquet", "step_puddle"]: snds[n] = load("res://assets/%s.wav" % n)
+	for n in ["hit", "swing", "bolt", "boom", "dice", "ok", "fail", "blip", "door", "amb"]: snds[n] = load("res://assets/%s.wav" % n)
 	for i in 18:
 		var a := AudioStreamPlayer.new(); add_child(a); pl.append(a)
 	var amb := AudioStreamPlayer.new(); amb.stream = snds["amb"]; amb.volume_db = -8; add_child(amb); amb.finished.connect(amb.play); amb.play()
@@ -144,33 +135,10 @@ func _ready() -> void:
 	ui = UIS.new(); ui.main = self; cl.add_child(ui)
 	RenderingServer.set_default_clear_color(Color8(9, 6, 21))
 	load_cfg(); load_room("board")
-	if shopshot != "": _shopshot.call_deferred()
-
-# проверка окна продавца: Godot ... -- shopshot=<папка> (снимки и выход)
-var shopshot := ""
-func _shopshot() -> void:
-	shot_dir = shopshot; bot = true
-	start_game(["fighter", "mage", "rogue", "cleric"]); clear_field(); enter_auction()
-	for i in 90: await get_tree().process_frame
-	ui.shop_open(0, "Смотри, не трогай руками.")
-	main_flags_set("fighter")
-	for i in 5: await get_tree().process_frame
-	shot("shop_all")
-	ui._sel(ui.slist()[0]); for i in 5: await get_tree().process_frame
-	shot("shop_card")
-	for f in ["mage", "paladin"]:
-		ui._set_filt(f); ui._sel(ui.slist()[0]); for i in 5: await get_tree().process_frame
-		shot("shop_" + f)
-	print("SHOPSHOT OK"); get_tree().quit()
-func main_flags_set(f: String) -> void: ui._set_filt(f)
 
 func load_room(n: String) -> void:
 	room = n; info = R_[n]; bg.texture = tex(n)
 	walk = (load("res://assets/%s_walk.png" % n) as Texture2D).get_image(); lightm = (load("res://assets/%s_light.png" % n) as Texture2D).get_image()
-	surf = null
-	if ResourceLoader.exists("res://assets/%s_surf.png" % n):
-		surf = (load("res://assets/%s_surf.png" % n) as Texture2D).get_image()
-		if surf.is_compressed(): surf.decompress()
 	if walk.is_compressed(): walk.decompress()
 	if lightm.is_compressed(): lightm.decompress()
 	astar = AStarGrid2D.new(); astar.region = Rect2i(0, 0, walk.get_width(), walk.get_height()); astar.cell_size = Vector2(3, 3); astar.diagonal_mode = AStarGrid2D.DIAGONAL_MODE_ONLY_IF_NO_OBSTACLES; astar.update()
@@ -252,7 +220,6 @@ func go(f: Callable) -> void:
 var party_ids: Array = []
 # ---------------- сохранение и настройки
 func save_game() -> void:
-	if bot: return   # автоигрок не трогает сохранение игрока
 	var f := FileAccess.open("user://save.json", FileAccess.WRITE)
 	if f: f.store_string(JSON.stringify({"party": party_ids, "cp": String(retry.get_method()), "flags": flags, "mem": heroes.map(func(h): return h.mem)}))
 func read_save() -> Dictionary:
@@ -323,40 +290,7 @@ const SHOP := [
 	{"id": "herring", "n": "Селедка правосудия", "d": "Бьёт по морде несправедливости. Пахнет соответственно.", "p": 75},
 	{"id": "bracket", "n": "Гибкий кронштейн", "d": "Держит что угодно. А если не держит, то гнётся.", "p": 75},
 	{"id": "cheese", "n": "Сирни кубэг", "d": "Ровный кубик сыра с дырками. Твёрдый, пахучий, на вес золота.", "p": 75},
-	{"id": "kukich", "n": "Кукич", "d": "Обгрызенное яблоко. Кто грыз - не говорят. Зато дёшево.", "p": 25},
-	# ---- артефакты героев (cls - чей цвет; st - коротко для списка; stats - подробно; d - что делает)
-	{"id": "a_shield", "cls": "fighter", "n": "Щит присяги", "p": 120, "st": "КБ +1, оглушение +0.5 с",
-		"stats": [["Класс брони", "+1"], ["Удар щитом: оглушение", "1 с -> 1.5 с"]], "d": "Щит павшей стражи. Кто прикрылся им, тот стоит до конца, а враг после удара щитом дольше приходит в себя."},
-	{"id": "a_boots", "cls": "fighter", "n": "Сапоги таранщика", "p": 160, "st": "Рывок щитом: кд -3 с, +30 дальн.",
-		"stats": [["Рывок щитом: перезарядка", "15 с -> 12 с"], ["Рывок щитом: дальность", "+30"]], "d": "Окованные носки и шипы: в рывке воин проносится дальше и чаще врезается в строй."},
-	{"id": "a_hammer", "cls": "paladin", "n": "Молот рассвета", "p": 140, "st": "Атака +1к4 светом, лечит при крите",
-		"stats": [["Основная атака", "+1к4 светом"], ["При крите", "союзникам рядом 1к4 ОЗ"]], "d": "На бойке горит маленькое солнце. Каждый удар чуть жжёт, а меткий согревает тех, кто рядом."},
-	{"id": "a_locket", "cls": "paladin", "n": "Ладанка печати", "p": 160, "st": "Печать света: +2 импульса, +15 радиус",
-		"stats": [["Печать света: импульсов", "6 -> 8"], ["Печать света: радиус", "74 -> 89"]], "d": "Внутри частица первой печати. Круг света держится дольше и шире."},
-	{"id": "a_fang", "cls": "barbarian", "n": "Клык вожака", "p": 150, "st": "Ярость: урон x1.4 -> x1.6",
-		"stats": [["Кровавая ярость: урон", "x1.4 -> x1.6"], ["Предел множителей", "x2 (как у всех)"]], "d": "Клык вожака стаи. В ярости варвар бьёт так, будто стая идёт следом."},
-	{"id": "a_belt", "cls": "barbarian", "n": "Пояс прыгуна", "p": 120, "st": "Прыжок: +15 радиус, кд -2 с",
-		"stats": [["Прыжок: радиус удара", "50 -> 65"], ["Прыжок: перезарядка", "7 с -> 5 с"]], "d": "Широкий ремень держит спину. Приземление бьёт шире, и снова прыгнуть можно раньше."},
-	{"id": "a_dagger", "cls": "rogue", "n": "Тень-кинжал", "p": 150, "st": "Скрытая атака +1к6",
-		"stats": [["Скрытая атака", "nк6 -> nк6 + 1к6"]], "d": "Клинок, которого не видно в темноте. Удар в спину или по оглушённому режет глубже."},
-	{"id": "a_cloak", "cls": "rogue", "n": "Плащ из сумерек", "p": 130, "st": "Шаг в тень: неуязв. x2, кд -2 с",
-		"stats": [["Шаг в тень: неуязвимость", "0.8 с -> 1.6 с"], ["Шаг в тень: перезарядка", "12 с -> 10 с"]], "d": "После прыжка за спину плут ещё мгновение остаётся тенью, и задеть его нечем."},
-	{"id": "a_bolts", "cls": "mage", "n": "Посох трёх молний", "p": 160, "st": "Цепная молния: +2 цели",
-		"stats": [["Цепная молния: целей", "5 -> 7"]], "d": "Три кристалла на развилке. Молния перескакивает дальше по строю врагов."},
-	{"id": "a_shard", "cls": "mage", "n": "Осколок звезды", "p": 140, "st": "СЛ +1, шторм оглушает дольше",
-		"stats": [["СЛ умений", "+1"], ["Осколочный шторм: оглушение", "0.8 с -> 1.2 с"]], "d": "Кусочек упавшей звезды. Чары сложнее стряхнуть, а после шторма враги дольше трясут головой."},
-	{"id": "a_beads", "cls": "cleric", "n": "Чётки милосердия", "p": 130, "st": "Лечение +1к6, кд -2 с",
-		"stats": [["Лечение", "+1к6 ОЗ"], ["Лечение: перезарядка", "8 с -> 6 с"]], "d": "Каждая бусина - чья-то спасённая жизнь. Молитва выходит сильнее и чаще."},
-	{"id": "a_crown", "cls": "cleric", "n": "Венец второй жизни", "p": 180, "st": "Воскрешение: 30% -> 50% ОЗ",
-		"stats": [["Круг воскрешения: ОЗ поднятых", "30% -> 50%"]], "d": "Тонкий венец с листьями. Тот, кого вернул жрец, встаёт крепче."},
-	{"id": "a_bow", "cls": "ranger", "n": "Тетива ветра", "p": 130, "st": "Лук +30 дальн., выстрел кд -2 с",
-		"stats": [["Лук: дальность", "165 -> 195"], ["Пробивной выстрел: перезарядка", "6 с -> 4 с"]], "d": "Тетива поёт на ветру. Стрела летит дальше, а пробивной выстрел готов быстрее."},
-	{"id": "a_quiver", "cls": "ranger", "n": "Колчан бури", "p": 160, "st": "Град стрел: 12 -> 16 стрел",
-		"stats": [["Град стрел: стрел", "12 -> 16"]], "d": "Перья стрел искрят. Из колчана в небо уходит больше стрел, чем в него положили."},
-	{"id": "a_skull", "cls": "necro", "n": "Череп-фонарь", "p": 140, "st": "Проклятие: метка 7 с, +20 радиус",
-		"stats": [["Проклятие: метка", "5 с -> 7 с"], ["Проклятие: радиус", "110 -> 130"]], "d": "Зелёный огонь в глазницах высвечивает жертв. Метка держится дольше и ложится шире."},
-	{"id": "a_bone", "cls": "necro", "n": "Кость хозяина", "p": 170, "st": "Павшие: 4 скелета на 16 с",
-		"stats": [["Поднять павших: скелетов", "3 -> 4"], ["Скелеты живут", "12 с -> 16 с"]], "d": "Кость с рунами. Мёртвые слушаются её дольше, и встаёт на одного больше."}]
+	{"id": "kukich", "n": "Кукич", "d": "Обгрызенное яблоко. Кто грыз - не говорят. Зато дёшево.", "p": 25}]
 # где лежит товар: 4 постамента на ковре и 4 места на прилавке (клетки комнаты auction)
 const PED := [Vector2(3.1, 3.55), Vector2(4.9, 3.55), Vector2(3.1, 5.3), Vector2(4.9, 5.3)]   # постаменты (остальные товары - только в окне торговли)
 const COINS0 := 200   # монеты на старте
@@ -588,7 +522,6 @@ func _process(dt: float) -> void:
 		if AMB.has(room) and not room.begins_with("house"): tgt = tgt.clamp(Vector2(240, 135), Vector2(info.w - 240, info.h - 135))
 		cam.position = cam.position.lerp(tgt, 1.0 - exp(-dt * 5)); shake = maxf(0, shake - dt * 13)
 		cam.offset = Vector2(randf_range(-shake, shake), randf_range(-shake, shake)).round()
-	if state == "play" and heroes.size() > 0 and not busy(): _steps(dt)
 	_parts(dt); _lights(); fx.queue_redraw(); ground.queue_redraw()
 func foes(team: int) -> Array: return units.filter(func(u): return u.team != team and not u.dead and not u.down and not u.sleep)
 func nearest(u, r: float, skip_boss := false):
@@ -946,37 +879,6 @@ func burst(q: Vector2, c: Color, n: int) -> void:
 	for i in n: part(q, Vector2.from_angle(randf() * TAU) * randf_range(8, 56), randf_range(0.25, 0.6), c, randf_range(5, 20), randf_range(0, 60))
 func ring(q: Vector2, r: float, c: Color, t := 0.35) -> void: rings.append({"p": q, "r": r, "t": t, "m": t, "c": c})
 func slash(q: Vector2, d: Vector2, r := 16.0) -> void: rings.append({"sl": q, "d": d, "r": r, "t": 0.14, "m": 0.14, "c": Color("fff2c8")})
-func surface(q: Vector2) -> int:
-	if surf == null: return 0
-	var x := clampi(int(q.x / 3), 0, surf.get_width() - 1); var y := clampi(int(q.y / 3), 0, surf.get_height() - 1)
-	return surf.get_pixel(x, y).r8
-func splash(q: Vector2, big: bool) -> void:   # брызги из лужи: капли разлетаются и падают, по воде расходится круг
-	var n := 16 if big else 7
-	for i in n:
-		var a := randf() * TAU; var c := Color(0.62, 0.78, 1.0).lerp(Color.WHITE, randf() * 0.5)
-		part(q + Vector2.from_angle(a) * 3, Vector2.from_angle(a) * randf_range(14, 46 if big else 28), randf_range(0.35, 0.7), c, 1.0, randf_range(50, 110 if big else 70))
-	ring(q, 12 if big else 8, Color(0.7, 0.85, 1.0, 0.8), 0.45); ring(q, 6, Color(0.8, 0.9, 1.0, 0.6), 0.3)
-func _steps(dt: float) -> void:   # звук шагов по поверхности под ведущим героем + брызги из луж у всех героев
-	for u in heroes:
-		if u.dead or u.down: continue
-		var wet: bool = surface(u.p) == 3
-		if wet and not u.wet and (u.moving or u.dash > 0): splash(u.p, true)
-		u.wet = wet
-	var h = heroes[lead]
-	if not h.moving or h.dead or h.down or h.dash > 0: step_t = 0.06; return
-	var sp: Array = STEP.get(h.key, [1.0, 0.0, 0.3])
-	step_t -= dt * (1.3 if h.rage > 0 else 1.0)
-	if step_t > 0: return
-	step_t += sp[2]; step_i += 1
-	var f := surface(h.p); var v: float = sp[1]; var pt: float = sp[0]
-	match f:
-		1: snd("step_grass", v - 3, pt)
-		2: snd("step_parquet", v - 2, pt)
-		3:   # лужа: основной плеск и пара мелких капель следом, каждый раз чуть по-разному
-			snd("step_puddle", v + 1, pt * randf_range(0.92, 1.08)); splash(h.p, false)
-			later(randf_range(0.05, 0.09), func(): snd("step_puddle", v - 9, pt * randf_range(1.3, 1.6)))
-			if randf() < 0.6: later(randf_range(0.12, 0.2), func(): snd("step_puddle", v - 13, pt * randf_range(1.6, 2.0)))
-		_: snd("step_concrete%d" % (step_i % 4 + 1), v - 1, pt)
 func _parts(dt: float) -> void:
 	for a in [parts, rings, nums, booms]:
 		for q in a.duplicate():
@@ -1111,13 +1013,11 @@ func _bot(dt: float) -> void:
 	if tm > 420: print("BOT TIMEOUT"); get_tree().quit(1)
 	if int(tm * 3) % 10 < 1: shot("%s_%s" % [room, phase])
 	if state == "menu":
-		var p := bot_party if bot_party != "" else OS.get_environment("BOT_PARTY")
-		var ps := Array(p.strip_edges().replace("\"", "").split(",", false))
-		if ps.size() == PARTY and ps.all(func(k): return ORDER.has(k)): ui.sel = ps
-		elif p != "": print("BOT bad party '%s', default %s" % [p, ui.sel])
+		var p := OS.get_environment("BOT_PARTY")
+		if p != "": ui.sel = Array(p.split(","))
 		shot("menu")
 		if OS.get_environment("BOT_CONT") != "": continue_game(); print("BOT continue ", retry.get_method(), " ", party_ids)
-		else: print("BOT party ", ui.sel); ui.confirm()
+		else: ui.confirm()
 	elif ui.title_l.size() > 0:
 		if ui.tshown > 400: shot("title")
 		ui.tnext()
