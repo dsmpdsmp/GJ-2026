@@ -48,6 +48,7 @@ var cur := 0
 var end_t := 0.0
 var boss = null
 var tm := 0.0
+var mbg = null   # живой задник меню (menu_bg.gd)
 var die
 var hp_lag := 0.0       # светлый след за убывающим здоровьем
 var hp_who = null
@@ -117,6 +118,9 @@ func toast(s: String, t := 2.2) -> void: tst = s; tst_t = t
 func _process(dt: float) -> void:
 	tm += dt
 	if main.state == "menu" and page == "pick": tvs().step(dt)
+	if main.state == "menu" and page != "pick":
+		if mbg == null: mbg = load("res://scripts/menu_bg.gd").new()
+		mbg.step(dt)
 	if pops.size() > 0 and not paused:
 		pop_t += dt
 		if pop_t > 3.4: pops.pop_front(); pop_t = 0.0
@@ -593,7 +597,8 @@ func _rolls() -> void:
 	if rt > 1.8 and int(tm * 3) % 2: draw_rect(Rect2(237, 236, 6, 6), GOLD)
 func _menu() -> void:
 	if page != "pick":
-		draw_texture(main.tex("menu_bg"), Vector2.ZERO); _buttons()
+		if mbg == null: mbg = load("res://scripts/menu_bg.gd").new()
+		mbg.draw(self); _buttons()
 		if page == "set": txt(Vector2(26, 94), "НАСТРОЙКИ", GOLD)
 		return
 	tvs().draw()
