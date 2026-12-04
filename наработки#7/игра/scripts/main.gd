@@ -217,7 +217,9 @@ func place(at: Vector2, d: Vector2) -> void:
 func slot(i: int) -> Vector2:
 	var k := i if i < lead else i - 1
 	return SLOTS[clampi(k, 0, 4)].rotated(lead_dir.angle())
-func set_phase(p: String) -> void: phase = p; phase_t = 0.0
+func set_phase(p: String) -> void:
+	phase = p; phase_t = 0.0
+	if p == "wave": art_used.clear()
 
 # ================================================================ сюжет
 func start_titles() -> void: state = "titles"; ui.titles(Story.TITLES, func(): start_game(ui.sel))
@@ -337,7 +339,37 @@ const SHOP := [
 	{"id": "kukich", "n": "Кукич", "d": "Обгрызенное яблоко. Кто грыз - не говорят. Зато дёшево.", "p": 25},
 	{"id": "p_regen", "n": "Зелье регенерации", "d": "30 сек. лечит: сперва по капле, к концу потоком. Около 2/3 здоровья. Карман Z/C.", "p": 40, "use": true},
 	{"id": "p_swift", "n": "Зелье стремительности", "d": "Бойцам: 30 сек. рывок, ЛКМ и ПКМ перезаряжаются в 1,7 раза быстрее.", "p": 45, "use": true},
-	{"id": "p_mana", "n": "Зелье маны", "d": "Магам: 30 сек. рывок, ЛКМ и ПКМ перезаряжаются в 1,7 раза быстрее.", "p": 45, "use": true}]
+	{"id": "p_mana", "n": "Зелье маны", "d": "Магам: 30 сек. рывок, ЛКМ и ПКМ перезаряжаются в 1,7 раза быстрее.", "p": 45, "use": true},
+	# артефакты героев (наработки#7/7.2 артефакты): действуют, пока куплены и герой этого класса в партии
+	{"id": "f_gauntlet", "n": "Кулак бастиона", "d": "Обычная атака воина отбрасывает врага в 2,5 раза дальше.", "p": 110, "cls": "fighter"},
+	{"id": "f_banner", "n": "Знамя полка", "d": "Герои рядом с воином получают +2 к классу брони.", "p": 130, "cls": "fighter"},
+	{"id": "p_chalice", "n": "Чаша присяги", "d": "Раз за бой вместо падения паладин полностью исцеляется.", "p": 150, "cls": "paladin"},
+	{"id": "p_helm", "n": "Крылатый шлем", "d": "Святой круг паладина (ПКМ-2) шире на 30%.", "p": 110, "cls": "paladin"},
+	{"id": "b_axe", "n": "Секира ярости", "d": "В ярости каждый третий удар варвара - двойной урон.", "p": 130, "cls": "barbarian"},
+	{"id": "b_horn", "n": "Рог войны", "d": "Когда варвар впадает в ярость, враги рядом оглушены на 2 сек.", "p": 120, "cls": "barbarian"},
+	{"id": "r_vial", "n": "Склянка тихой смерти", "d": "3 удара плута подряд по одной цели отравляют её на 4 сек.", "p": 120, "cls": "rogue"},
+	{"id": "r_mask", "n": "Кости шулера", "d": "Раз в 30 сек. промах плута сам перебрасывается.", "p": 110, "cls": "rogue"},
+	{"id": "m_tome", "n": "Гримуар бурь", "d": "Цепная молния мага бьёт 6 целей вместо 5.", "p": 130, "cls": "mage"},
+	{"id": "m_orb", "n": "Хрустальный шар", "d": "Звездопад мага накрывает врагов на треть дальше.", "p": 120, "cls": "mage"},
+	{"id": "c_censer", "n": "Кадило очищения", "d": "В бою герои рядом со жрецом лечатся на 1 ОЗ в секунду.", "p": 140, "cls": "cleric"},
+	{"id": "c_candle", "n": "Свеча бдения", "d": "Нежить не может подойти к жрецу вплотную.", "p": 110, "cls": "cleric"},
+	{"id": "g_compass", "n": "Компас следопыта", "d": "Стрелы следопыта сами доворачивают к ближайшему врагу.", "p": 130, "cls": "ranger"},
+	{"id": "g_feather", "n": "Перо сокола", "d": "Стрелы следопыта летят на 25% быстрее.", "p": 100, "cls": "ranger"},
+	{"id": "n_phyl", "n": "Филактерия", "d": "Раз за бой павший некромант встаёт с 1/3 ОЗ.", "p": 150, "cls": "necro"},
+	{"id": "n_sickle", "n": "Серп жатвы", "d": "Каждый враг, убитый рядом с некромантом, даёт ему щит на 3 ОЗ (до 9).", "p": 120, "cls": "necro"}]
+const UNDEAD := ["skeleton", "wraith"]
+var art_used := {}   # артефакты «раз за бой»: сбрасываются в начале схватки
+var dice_cd := 0.0   # Кости шулера
+var censer_t := 0.0  # Кадило: тик лечения
+func has_art(u, id: String) -> bool:   # куплен ли артефакт и подходит ли он этому герою
+	if u == null or not is_instance_valid(u) or not u.hero or not flags.get("inv", []).has(id): return false
+	for it in SHOP:
+		if it.id == id: return it.get("cls", "") == u.key
+	return false
+func art_holder(id: String):   # живой герой, у которого работает артефакт
+	for h in heroes:
+		if not h.down and not h.dead and has_art(h, id): return h
+	return null
 const MAGIC := ["mage", "cleric", "necro"]   # кому зелье маны, остальным - стремительности
 const POT_COL := {"p_regen": Color("e0484a"), "p_swift": Color("f0c040"), "p_mana": Color("4a8ae8")}
 const HAGGLE_XP := 10   # опыт за удачный торг
@@ -698,7 +730,14 @@ func party() -> float:
 	for h in heroes: a += h.hp if not h.down else 0.0; b += h.maxhp
 	return a / b
 func _sim(dt: float) -> void:
-	phase_t += dt; talk_cd = maxf(0, talk_cd - dt)
+	phase_t += dt; talk_cd = maxf(0, talk_cd - dt); dice_cd = maxf(0, dice_cd - dt)
+	if fighting():   # Кадило очищения: раз в секунду лечит героев рядом со жрецом
+		censer_t -= dt
+		if censer_t <= 0:
+			censer_t = 1.0; var cl = art_holder("c_censer")
+			if cl:
+				for h in heroes:
+					if not h.down and h.hp < h.maxhp and h.p.distance_to(cl.p) < 90: h.hp = minf(h.maxhp, h.hp + 1); part(h.p, Vector2(0, -10), 0.5, Color("efc659"), 18.0)
 	if phase == "dark" and heroes[lead].p.x > 4.0 * T: slam(); return
 	for q in points:
 		if q.has("u") and is_instance_valid(q.u): q.p = q.u.p
@@ -708,6 +747,13 @@ func _sim(dt: float) -> void:
 	for u in units.duplicate():
 		u.moving = false
 		if u.dead or u.down: continue
+		if u.poison > 0:   # яд Склянки: 2 урона раз в 0,5 сек
+			u.poison -= dt; u.pois_t -= dt
+			if u.pois_t <= 0: u.pois_t = 0.5; hurt(u, 2.0, Vector2.ZERO); burst(u.p, Color("6ee05a"), 3)
+			if u.dead or u.down: continue
+		if u.team == 1 and u.key in UNDEAD:   # Свеча бдения: нежить не подходит к жрецу ближе 40
+			var cd_ = art_holder("c_candle")
+			if cd_ and u.p.distance_to(cd_.p) < 40: move(u, (u.p - cd_.p).normalized() * 90, dt)
 		if u.kb.length() > 2: move(u, u.kb, dt); u.kb = u.kb.lerp(Vector2.ZERO, minf(1, dt * 9))
 		if u.dash > 0: u.dash -= dt; move(u, u.dashv, dt); u.moving = true; continue
 		if u.life > 0:
@@ -896,29 +942,52 @@ func attack(u, dir: Vector2, slow := 1.0) -> void:
 	snd("swing", -3); slash(u.p + dir * 8, dir)
 	for e in foes(u.team):
 		var d: Vector2 = e.p - u.p
-		if d.length() < c.r + (12 if e.boss else 0) and (d.length() < 12 or dir.dot(d.normalized()) > 0.2): strike(c, e, dir * 80, 1.4 if u.rage > 0 else 1.0)
+		if d.length() < c.r + (12 if e.boss else 0) and (d.length() < 12 or dir.dot(d.normalized()) > 0.2): strike(c, e, dir * 80 * (2.5 if has_art(u, "f_gauntlet") else 1.0), 1.4 if u.rage > 0 else 1.0, u)
 func dice(n: int, d: int, b: int) -> int:
 	var s := b
 	for i in n: s += randi_range(1, d)
 	return s
-func strike(c: Dictionary, e, kb: Vector2, mul := 1.0) -> void:   # 1к20 + бонус против класса брони
+func strike(c: Dictionary, e, kb: Vector2, mul := 1.0, src = null) -> void:   # 1к20 + бонус против класса брони; src - кто бьёт (для артефактов)
 	if e.dead or e.down or e.inv > 0: return
 	if e.ghost: hurt(e, 0, kb); return
+	var ac: int = e.ac
+	if e.hero:   # Знамя полка: +2 КБ героям рядом с воином
+		var f = art_holder("f_banner")
+		if f and f.p.distance_to(e.p) < 90: ac += 2
 	var r := randi_range(1, 20)
-	if r == 1 or (r < 20 and r + int(c.atk) < e.ac):
+	var miss := func(q: int) -> bool: return q == 1 or (q < 20 and q + int(c.atk) < ac)
+	if miss.call(r) and dice_cd <= 0 and has_art(src, "r_mask"):   # Кости шулера: промах перебрасывается
+		dice_cd = 30.0; r = randi_range(1, 20); nums.append({"p": w2s(e.p) + Vector2(0, -50), "t": 0.8, "s": "ПЕРЕБРОС", "c": Color("c8403a")})
+	if miss.call(r):
 		nums.append({"p": w2s(e.p) + Vector2(randf_range(-6, 6), -34), "t": 0.5, "s": "МИМО", "c": Color("958aa6")}); return
 	if r == 20: nums.append({"p": w2s(e.p) + Vector2(0, -44), "t": 0.8, "s": "КРИТ", "c": Color("ffd94a")})
+	if src != null and is_instance_valid(src):
+		if src.rage > 0 and has_art(src, "b_axe"):   # Секира ярости: каждый третий удар в ярости вдвое сильнее
+			src.art_n += 1
+			if src.art_n % 3 == 0: mul *= 2.0; nums.append({"p": w2s(e.p) + Vector2(0, -50), "t": 0.7, "s": "x2", "c": Color("ee2c24")})
+		if has_art(src, "r_vial"):   # Склянка: 3 удара подряд по одной цели - яд
+			if src.art_last == e: src.art_n += 1
+			else: src.art_last = e; src.art_n = 1
+			if src.art_n >= 3: src.art_n = 0; e.poison = 4.0; nums.append({"p": w2s(e.p) + Vector2(0, -50), "t": 0.7, "s": "ЯД", "c": Color("6ee05a")})
 	hurt(e, dice(c.n * (2 if r == 20 else 1), c.d, c.b) * mul, kb)
-func shoot(u, dir: Vector2, k: String, dmg: float, sp: float, pierce := false, st = null) -> void: projs.append({"p": u.p + dir * 8, "v": dir * sp, "k": k, "d": dmg, "t": 1.4, "team": u.team, "pierce": pierce, "hit": [], "st": st})
+func shoot(u, dir: Vector2, k: String, dmg: float, sp: float, pierce := false, st = null) -> void:
+	if k == "arrow" and has_art(u, "g_feather"): sp *= 1.25   # Перо сокола
+	projs.append({"p": u.p + dir * 8, "v": dir * sp, "k": k, "d": dmg, "t": 1.4, "team": u.team, "pierce": pierce, "hit": [], "st": st, "src": u, "home": k == "arrow" and has_art(u, "g_compass")})
 func _projs(dt: float) -> void:
 	for q in projs.duplicate():
+		if q.get("home", false):   # Компас следопыта: стрела доворачивает к ближайшему врагу впереди
+			var bt = null; var bd := 130.0
+			for e in foes(q.team):
+				var dd: float = e.p.distance_to(q.p)
+				if dd < bd and not q.hit.has(e) and q.v.normalized().dot((e.p - q.p).normalized()) > 0.3: bd = dd; bt = e
+			if bt: q.v = q.v.rotated(clampf(q.v.angle_to(bt.p - q.p), -4.0 * dt, 4.0 * dt))
 		q.p += q.v * dt; q.t -= dt
 		if randf() < 0.5: part(q.p, Vector2.ZERO, 0.25, pcol(q.k), 11.0)
 		if q.t <= 0 or not free_at(q.p): projs.erase(q); burst(q.p, pcol(q.k), 4); continue
 		for e in foes(q.team):
 			if e.p.distance_to(q.p) < (16 if e.boss else 10) and not q.hit.has(e):
 				q.hit.append(e)
-				if q.st != null: strike(q.st, e, q.v.normalized() * 50)
+				if q.st != null: strike(q.st, e, q.v.normalized() * 50, 1.0, q.get("src"))
 				else: hurt(e, q.d, q.v.normalized() * 50)
 				if not q.pierce: projs.erase(q); break
 func _meteors(dt: float) -> void:
@@ -938,6 +1007,9 @@ func hurt(e, dmg: float, kb: Vector2) -> void:
 		nums.append({"p": w2s(e.p) + Vector2(randf_range(-6, 6), -28), "t": 0.6, "s": "НАСКВОЗЬ", "c": Color("93d8e4")}); burst(e.p, Color("93d8e4"), 4); return
 	if e == guest: dmg *= 0.25
 	if e.mark > 0: dmg *= 1.5   # метка проклятия
+	if e.hero and e.shield > 0:   # щит от Серпа жатвы
+		var ab: float = minf(e.shield, dmg); e.shield -= ab; dmg -= ab
+		if dmg <= 0: nums.append({"p": w2s(e.p) + Vector2(0, -34), "t": 0.5, "s": "ЩИТ", "c": Color("45e06a")}); return
 	e.flash = 0.18 if e.boss else 0.8; e.kb = kb * (0.0 if e.boss else 1.0); snd("hit", -8)
 	nums.append({"p": w2s(e.p) + Vector2(randf_range(-6, 6), -34), "t": 0.6, "s": str(int(round(dmg))) if not e.inf else "0", "c": Color("ffe274") if e.team == 1 else Color("ff6a50")})
 	if e.inf: return
@@ -946,12 +1018,19 @@ func hurt(e, dmg: float, kb: Vector2) -> void:
 	else: burst(e.p, Color("a01822"), 4); gore(e.p, 3)
 	if e.hp <= 0:
 		if e.hero and e.rage > 0: e.hp = 1; return
+		if e.hero and not art_used.has("chalice") and has_art(e, "p_chalice"):   # Чаша присяги
+			art_used.chalice = true; e.hp = e.maxhp; ui.toast("ЧАША ПРИСЯГИ!"); snd("ok"); burst(e.p, Color("ffe274"), 30); ring(e.p, 40, Color("ffe274")); return
+		if e.hero and not art_used.has("phyl") and has_art(e, "n_phyl"):   # Филактерия
+			art_used.phyl = true; e.hp = e.maxhp / 3.0; ui.toast("ФИЛАКТЕРИЯ!"); snd("ok"); burst(e.p, Color("45e06a"), 30); ring(e.p, 40, Color("45e06a")); return
 		e.hp = 0
 		if e.hero: e.down = true; fell = true; ui.toast("%s без сознания" % Story.NAMES[e.key])
 		elif e == guest: e.hp = e.maxhp
 		else:
 			e.dead = true
-			if e.team == 1: kills += 1; gain(XP_KILL.get(e.key, 0)); loot(e)
+			if e.team == 1:
+				kills += 1; gain(XP_KILL.get(e.key, 0)); loot(e)
+				var nc = art_holder("n_sickle")   # Серп жатвы
+				if nc and nc.p.distance_to(e.p) < 160: nc.shield = minf(9.0, nc.shield + 3.0); burst(nc.p, Color("45e06a"), 6)
 			if e.key in ["skeleton", "wraith", "boss"]: burst(e.p, Color("b25cff"), 12)
 			else: gore(e.p, 12)
 func heal(u, v: float) -> void:
@@ -978,13 +1057,18 @@ func skill(u, i: int, dir: Vector2) -> void:   # усиленные атаки: 
 				if is_instance_valid(u): shake = 5; aoe(u.p, 50, dm, 0, 1.0, col))
 		["paladin", 0]: shake = 4; aoe(u.p + dir * 16, 44, roll(2 * n, 6, M), 0, 0.6, col)
 		["paladin", 1]:
-			var c: Vector2 = u.p
+			var c: Vector2 = u.p; var rr := 96.0 if has_art(u, "p_helm") else 74.0   # Крылатый шлем
 			for k in 6:
 				later(0.5 * k, func():
-					aoe(c, 74, roll(n, 4, 1), 0, 0.0, Color("ffe274"))
+					aoe(c, rr, roll(n, 4, 1), 0, 0.0, Color("ffe274"))
 					for h in heroes:
-						if not h.down and h.p.distance_to(c) < 74: heal(h, roll(n, 4, 1)))
-		["barbarian", 1]: u.rage = 6.0; burst(u.p, Color("ee2c24"), 30)
+						if not h.down and h.p.distance_to(c) < rr: heal(h, roll(n, 4, 1)))
+		["barbarian", 1]:
+			u.rage = 6.0; burst(u.p, Color("ee2c24"), 30); u.art_n = 0
+			if has_art(u, "b_horn"):   # Рог войны: враги рядом оглушены
+				ring(u.p, 120, Color("d98a3d")); snd("boom", -4, 0.6)
+				for e in foes(0):
+					if not e.boss and e.p.distance_to(u.p) < 120: e.stun = maxf(e.stun, 2.0)
 		["rogue", 0]:
 			for k in 5: shoot(u, dir.rotated((k - 2) * 0.18), "knife", roll(n, 4, M), 260.0)
 		["rogue", 1]:
@@ -992,7 +1076,7 @@ func skill(u, i: int, dir: Vector2) -> void:   # усиленные атаки: 
 			if e: burst(u.p, Color("2c283c"), 20); u.p = near_free(e.p + (e.p - u.p).normalized() * 14); u.inv = 0.8; hurt(e, roll(3 * n, 6, M), Vector2.ZERO); burst(u.p, col, 20)
 		["mage", 0]:
 			var from: Vector2 = u.p; var hit := []
-			for k in 5:
+			for k in (6 if has_art(u, "m_tome") else 5):   # Гримуар бурь: +1 цель
 				var bd := 110.0; var b = null
 				for e in foes(0):
 					if not hit.has(e) and e.p.distance_to(from) < bd: bd = e.p.distance_to(from); b = e
@@ -1003,7 +1087,7 @@ func skill(u, i: int, dir: Vector2) -> void:   # усиленные атаки: 
 		["mage", 1]:
 			shake = 6
 			for e in foes(0):
-				if e.p.distance_to(u.p) < 260: aoe(e.p, 22, roll(3 * n, 6, M), 0, 0.8, Color("52a8ff"))
+				if e.p.distance_to(u.p) < (340 if has_art(u, "m_orb") else 260): aoe(e.p, 22, roll(3 * n, 6, M), 0, 0.8, Color("52a8ff"))   # Хрустальный шар
 		["cleric", 0]:
 			ring(u.p, 90, col)
 			for h in heroes:

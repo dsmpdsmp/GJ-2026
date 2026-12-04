@@ -221,7 +221,7 @@ def c_censer():
     i = Icon('c_censer', 'Кадило очищения', 'Дым лечит союзников рядом по 1 ХП в секунду.', 'cleric')
     i.dot(40, 18, .9, 'flame', 1, onobj=False); i.dot(45, 12, .7, 'flame', 1, onobj=False); i.dot(24, 15, .8, 'flame', 1, onobj=False)
     for x0 in (20, 32, 44):                                                                         # три цепи к кольцу
-        i.det([(32, 2), (x0, 28)], .9, 'gold', .55, onobj=False)
+        i.det([(32, 2), (x0, 28)], 1.3, 'gold', .55, onobj=False)
     i.ell(32, 3, 3, 2.2, 'gold', round=1)
     i.poly(arc(32, 36, 14, 12, 180, 360, 20), 'gold', bev=2.2)                                     # купол-крышка
     i.ell(32, 24.5, 2.6, 2, 'gold', round=1)

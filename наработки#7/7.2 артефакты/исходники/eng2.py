@@ -146,7 +146,7 @@ def _gr(k):   # 5 тонов на материал: ярче и сочнее, к
 GAME = {k: _gr(k) for k in R}
 GAME['glass'] = [(40, 70, 88), (86, 130, 150), (150, 190, 204), (206, 228, 234), (250, 252, 252)]
 GAME['white'] = [(70, 72, 86), (128, 132, 148), (182, 186, 198), (222, 224, 232), (252, 252, 255)]
-def r_game(ic, k=.86):
+def r_game(ic, k=.86, out=64):
     """Пиксель-арт под игру: 4-5 тонов на материал, свет слева-сверху, контур - самым тёмным тоном своего материала, без шума и искр."""
     old = eng.M; eng.M = {**old, **GAME}
     try:
@@ -154,18 +154,18 @@ def r_game(ic, k=.86):
         j.ops = [o for o in j.ops if o['t'] != 'spark']
         for o in j.ops:
             if o.get('mat') == 'smoke': o['mat'] = 'white'
-        sc = 4; idx, tone, sp = eng.build(j, sc)
+        sc = out // 16; B = 4; idx, tone, sp = eng.build(j, sc)   # сетка 64*sc, блоки 4x4 -> out
         # ровнее свет: меньше «подушки», больше общего градиента
         rgb, a = eng.colorize(j, idx, tone)
-        N_ = eng.N; cov = a.reshape(N_, sc, N_, sc).mean((1, 3)); Aa = cov > .5
-        col = (rgb * a[..., None]).reshape(N_, sc, N_, sc, 3).sum((1, 3)) / np.maximum(a.reshape(N_, sc, N_, sc).sum((1, 3)), 1)[..., None]
-        blk = idx.reshape(N_, sc, N_, sc).transpose(0, 2, 1, 3).reshape(N_, N_, -1)
+        N_ = out; cov = a.reshape(N_, B, N_, B).mean((1, 3)); Aa = cov > .5
+        col = (rgb * a[..., None]).reshape(N_, B, N_, B, 3).sum((1, 3)) / np.maximum(a.reshape(N_, B, N_, B).sum((1, 3)), 1)[..., None]
+        blk = idx.reshape(N_, B, N_, B).transpose(0, 2, 1, 3).reshape(N_, N_, -1)
         own = np.array([[np.bincount(b[b >= 0]).argmax() if (b >= 0).any() else -1 for b in row] for row in blk])
         out = col.copy()
         for y, x in zip(*np.nonzero(Aa)):   # каждый пиксель - ближайший тон рампы своего материала (детали - своей)
             o = own[y, x]; m = j.ops[o]['mat'] if o >= 0 else None
             for op in j.ops:
-                if op['t'] in ('det', 'dot') and op['_m'][y * sc:(y + 1) * sc, x * sc:(x + 1) * sc].mean() > .45: m = op['mat']
+                if op['t'] in ('det', 'dot') and op['_m'][y * B:(y + 1) * B, x * B:(x + 1) * B].mean() > .45: m = op['mat']
             if m is None: continue
             P = np.array(eng.M[m], float); out[y, x] = P[((P - col[y, x]) ** 2).sum(1).argmin()]
         # граница между фигурами: нижний/правый на тон темнее
