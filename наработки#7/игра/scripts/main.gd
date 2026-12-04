@@ -47,7 +47,7 @@ var unit_shader: Shader
 var texs := {}
 var room := ""
 var info := {}
-var surf: Image = null   # карта поверхностей (клетка 3 ед.): 0 камень, 1 трава, 2 паркет, 3 лужа, 4 земляная тропинка; делает исходники/surfaces.py
+var surf: Image = null   # карта поверхностей (клетка 3 ед.): 0 камень, 1 трава, 2 паркет, 3 лужа, 4 земляная тропинка, 5 ковёр, 6 кровь; делает исходники/surfaces.py
 # шаги ведущего героя: высота тона, громкость (дБ), интервал между шагами (с). Тяжёлые в латах ниже и громче, лёгкие выше и тише
 const STEP := {"fighter": [0.80, 3.0, 0.32], "paladin": [0.76, 4.0, 0.34], "barbarian": [0.86, 2.5, 0.31], "cleric": [0.95, 0.0, 0.30],
 	"ranger": [1.08, -3.0, 0.28], "mage": [1.04, -4.0, 0.30], "necro": [0.98, -5.0, 0.30], "rogue": [1.18, -8.0, 0.26]}
@@ -147,7 +147,7 @@ func _ready() -> void:
 		if a.begins_with("bot="): bot = true; shot_dir = a.substr(4)
 	R_ = JSON.parse_string(FileAccess.get_file_as_string("res://assets/rooms.json"))
 	unit_shader = load("res://shaders/unit.gdshader")
-	for n in ["hit", "swing", "bolt", "boom", "dice", "ok", "fail", "blip", "door", "amb", "step_concrete1", "step_concrete2", "step_concrete3", "step_concrete4", "step_grass", "step_parquet", "step_puddle", "step_dirt"]: snds[n] = load("res://assets/%s.wav" % n)
+	for n in ["hit", "swing", "bolt", "boom", "dice", "ok", "fail", "blip", "door", "amb", "step_concrete1", "step_concrete2", "step_concrete3", "step_concrete4", "step_grass", "step_parquet", "step_puddle", "step_dirt", "step_carpet", "step_blood1", "step_blood2", "step_blood3"]: snds[n] = load("res://assets/%s.wav" % n)
 	for i in 18:
 		var a := AudioStreamPlayer.new(); add_child(a); pl.append(a)
 	var amb := AudioStreamPlayer.new(); amb.stream = snds["amb"]; amb.volume_db = -8; add_child(amb); amb.finished.connect(amb.play); amb.play()
@@ -1057,6 +1057,8 @@ func _steps(dt: float) -> void:   # звук шагов по поверхнос�
 		1: snd("step_grass", v - 3, pt)
 		2: snd("step_parquet", v - 2, pt)
 		4: snd("step_dirt", v - 2, pt * randf_range(0.94, 1.06))   # тропинка в парке: мягкая земля с песком
+		5: snd("step_carpet", v - 4, pt * randf_range(0.95, 1.05))   # ковёр: глухо и мягко
+		6: snd("step_blood%d" % (randi() % 3 + 1), v - 1, pt * randf_range(0.93, 1.07))   # лужа крови: густое липкое хлюпанье
 		3:   # лужа: основной плеск и пара мелких капель следом, каждый раз чуть по-разному
 			snd("step_puddle", v + 1, pt * randf_range(0.92, 1.08)); splash(h.p, false)
 			later(randf_range(0.05, 0.09), func(): snd("step_puddle", v - 9, pt * randf_range(1.3, 1.6)))
