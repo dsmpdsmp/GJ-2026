@@ -30,6 +30,12 @@ var unit_shader: Shader
 var texs := {}
 var room := ""
 var info := {}
+var surf: Image = null   # карта поверхностей (клетка 3 ед.): 0 камень, 1 земля, 2 паркет, 3 лужа; делает исходники/surfaces.py
+# шаги ведущего героя: высота тона, громкость (дБ), интервал между шагами (с). Тяжёлые в латах ниже и громче, лёгкие выше и тише
+const STEP := {"fighter": [0.80, 3.0, 0.32], "paladin": [0.76, 4.0, 0.34], "barbarian": [0.86, 2.5, 0.31], "cleric": [0.95, 0.0, 0.30],
+	"ranger": [1.08, -3.0, 0.28], "mage": [1.04, -4.0, 0.30], "necro": [0.98, -5.0, 0.30], "rogue": [1.18, -8.0, 0.26]}
+var step_t := 0.0
+var step_i := 0
 var walk: Image
 var lightm: Image
 var astar: AStarGrid2D
@@ -121,7 +127,7 @@ func _ready() -> void:
 		if a.begins_with("bot="): bot = true; shot_dir = a.substr(4)
 	R_ = JSON.parse_string(FileAccess.get_file_as_string("res://assets/rooms.json"))
 	unit_shader = load("res://shaders/unit.gdshader")
-	for n in ["hit", "swing", "bolt", "boom", "dice", "ok", "fail", "blip", "door", "amb"]: snds[n] = load("res://assets/%s.wav" % n)
+	for n in ["hit", "swing", "bolt", "boom", "dice", "ok", "fail", "blip", "door", "amb", "step_concrete1", "step_concrete2", "step_concrete3", "step_concrete4", "step_grass", "step_parquet", "step_puddle"]: snds[n] = load("res://assets/%s.wav" % n)
 	for i in 18:
 		var a := AudioStreamPlayer.new(); add_child(a); pl.append(a)
 	var amb := AudioStreamPlayer.new(); amb.stream = snds["amb"]; amb.volume_db = -8; add_child(amb); amb.finished.connect(amb.play); amb.play()
@@ -143,6 +149,10 @@ func _ready() -> void:
 func load_room(n: String) -> void:
 	room = n; info = R_[n]; bg.texture = tex(n)
 	walk = (load("res://assets/%s_walk.png" % n) as Texture2D).get_image(); lightm = (load("res://assets/%s_light.png" % n) as Texture2D).get_image()
+	surf = null
+	if ResourceLoader.exists("res://assets/%s_surf.png" % n):
+		surf = (load("res://assets/%s_surf.png" % n) as Texture2D).get_image()
+		if surf.is_compressed(): surf.decompress()
 	if walk.is_compressed(): walk.decompress()
 	if lightm.is_compressed(): lightm.decompress()
 	astar = AStarGrid2D.new(); astar.region = Rect2i(0, 0, walk.get_width(), walk.get_height()); astar.cell_size = Vector2(3, 3); astar.diagonal_mode = AStarGrid2D.DIAGONAL_MODE_ONLY_IF_NO_OBSTACLES; astar.update()
@@ -456,6 +466,7 @@ func _process(dt: float) -> void:
 		if AMB.has(room) and not room.begins_with("house"): tgt = tgt.clamp(Vector2(240, 135), Vector2(info.w - 240, info.h - 135))
 		cam.position = cam.position.lerp(tgt, 1.0 - exp(-dt * 5)); shake = maxf(0, shake - dt * 13)
 		cam.offset = Vector2(randf_range(-shake, shake), randf_range(-shake, shake)).round()
+	if state == "play" and heroes.size() > 0 and not busy(): _steps(dt)
 	_parts(dt); _lights(); fx.queue_redraw(); ground.queue_redraw()
 func foes(team: int) -> Array: return units.filter(func(u): return u.team != team and not u.dead and not u.down and not u.sleep)
 func nearest(u, r: float, skip_boss := false):
@@ -724,6 +735,37 @@ func burst(q: Vector2, c: Color, n: int) -> void:
 	for i in n: part(q, Vector2.from_angle(randf() * TAU) * randf_range(8, 56), randf_range(0.25, 0.6), c, randf_range(5, 20), randf_range(0, 60))
 func ring(q: Vector2, r: float, c: Color, t := 0.35) -> void: rings.append({"p": q, "r": r, "t": t, "m": t, "c": c})
 func slash(q: Vector2, d: Vector2, r := 16.0) -> void: rings.append({"sl": q, "d": d, "r": r, "t": 0.14, "m": 0.14, "c": Color("fff2c8")})
+func surface(q: Vector2) -> int:
+	if surf == null: return 0
+	var x := clampi(int(q.x / 3), 0, surf.get_width() - 1); var y := clampi(int(q.y / 3), 0, surf.get_height() - 1)
+	return surf.get_pixel(x, y).r8
+func splash(q: Vector2, big: bool) -> void:   # брызги из лужи: капли разлетаются и падают, по воде расходится круг
+	var n := 16 if big else 7
+	for i in n:
+		var a := randf() * TAU; var c := Color(0.62, 0.78, 1.0).lerp(Color.WHITE, randf() * 0.5)
+		part(q + Vector2.from_angle(a) * 3, Vector2.from_angle(a) * randf_range(14, 46 if big else 28), randf_range(0.35, 0.7), c, 1.0, randf_range(50, 110 if big else 70))
+	ring(q, 12 if big else 8, Color(0.7, 0.85, 1.0, 0.8), 0.45); ring(q, 6, Color(0.8, 0.9, 1.0, 0.6), 0.3)
+func _steps(dt: float) -> void:   # звук шагов по поверхности под ведущим героем + брызги из луж у всех героев
+	for u in heroes:
+		if u.dead or u.down: continue
+		var wet: bool = surface(u.p) == 3
+		if wet and not u.wet and (u.moving or u.dash > 0): splash(u.p, true)
+		u.wet = wet
+	var h = heroes[lead]
+	if not h.moving or h.dead or h.down or h.dash > 0: step_t = 0.06; return
+	var sp: Array = STEP.get(h.key, [1.0, 0.0, 0.3])
+	step_t -= dt * (1.3 if h.rage > 0 else 1.0)
+	if step_t > 0: return
+	step_t += sp[2]; step_i += 1
+	var f := surface(h.p); var v: float = sp[1]; var pt: float = sp[0]
+	match f:
+		1: snd("step_grass", v - 3, pt)
+		2: snd("step_parquet", v - 2, pt)
+		3:   # лужа: основной плеск и пара мелких капель следом, каждый раз чуть по-разному
+			snd("step_puddle", v + 1, pt * randf_range(0.92, 1.08)); splash(h.p, false)
+			later(randf_range(0.05, 0.09), func(): snd("step_puddle", v - 9, pt * randf_range(1.3, 1.6)))
+			if randf() < 0.6: later(randf_range(0.12, 0.2), func(): snd("step_puddle", v - 13, pt * randf_range(1.6, 2.0)))
+		_: snd("step_concrete%d" % (step_i % 4 + 1), v - 1, pt)
 func _parts(dt: float) -> void:
 	for a in [parts, rings, nums, booms]:
 		for q in a.duplicate():
