@@ -60,6 +60,7 @@ var natcd := 0.0
 var dcd := 0.0
 var cd2 := 0.0
 var xp_given := false
+var wet := false   # стоит в луже (для брызг при входе)
 var spr: Sprite2D
 var mat: ShaderMaterial
 

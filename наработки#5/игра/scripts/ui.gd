@@ -42,15 +42,34 @@ var tm := 0.0
 var shop := false   # окно торговли аукциона
 var scur := 0
 var smsg := ""
+var sdet := false   # справа открыта карточка товара scur
+var sscroll := 0    # прокрутка списка слева
+var shover := -1
+const CLS_N := {"all": "Все товары", "fighter": "Воин", "paladin": "Паладин", "barbarian": "Варвар", "rogue": "Плут", "mage": "Маг", "cleric": "Жрец", "ranger": "Следопыт", "necro": "Некромант", "misc": "Разное"}
+const FILT := ["fighter", "paladin", "barbarian", "rogue", "mage", "cleric", "ranger", "necro"]   # по одному цвету на класс
 const INK := Color("0d0912")
 const PAPER := Color("ddd3b8")
 const GOLD := Color("efc659")
+const DIM := Color("958aa6")
 
 func _ready() -> void:
 	set_anchors_preset(Control.PRESET_FULL_RECT); mouse_filter = MOUSE_FILTER_IGNORE
 	font = load("res://assets/pixel.ttf"); font.antialiasing = TextServer.FONT_ANTIALIASING_NONE; font.hinting = TextServer.HINTING_NONE; font.subpixel_positioning = TextServer.SUBPIXEL_POSITIONING_DISABLED
 func active() -> bool: return paused or talking or note_t != "" or ropts.size() > 0 or rolls.size() > 0 or fading or shop
-func shop_open(i: int, msg: String) -> void: shop = true; scur = i; smsg = msg; main.snd("blip")
+func shop_open(i: int, msg: String) -> void:
+	shop = true; sdet = false; smsg = msg; sscroll = 0; var l := slist(); scur = l[0] if l.size() > 0 else i; main.snd("blip")
+func sfilt() -> String:   # сохранённый цвет героя; по умолчанию - класс ведущего героя
+	var f := str(main.flags.get("shop_cls", ""))
+	if not FILT.has(f): f = str(main.heroes[main.lead].key) if main.heroes.size() else "fighter"
+	return f if FILT.has(f) else "fighter"
+func icol(it: Dictionary) -> Color: return main.C[it.cls].c if it.get("cls", "") != "" else Color("c9a46a")   # цвет героя, которому подходит товар
+func slist() -> Array:   # индексы товаров под выбранный цвет героя
+	var f := sfilt(); var r := []; var m := []   # сначала вещи героя, ниже - общие товары (без класса)
+	for i in main.SHOP.size():
+		var c: String = main.SHOP[i].get("cls", "")
+		if c == f: r.append(i)
+		elif c == "": m.append(i)
+	return r + m
 func say(l: Array, c := Callable()) -> void:
 	if l.is_empty():
 		if c.is_valid(): c.call()
@@ -172,51 +191,112 @@ func handle(ev: InputEvent) -> bool:
 	elif ok and ad() > 0 and ev is InputEventKey and ev.physical_keycode == KEY_ESCAPE: ad_skip()
 	elif ok: next()
 	return true
-func scard(i: int) -> Rect2:   # сетка 5 + 4, второй ряд по центру
-	var row := i / 5; var col := i % 5; var cnt: int = mini(5, main.SHOP.size() - row * 5)
-	return Rect2(240 - cnt * 42 + 2 + col * 84, 36 + row * 94, 80, 90)
+# ---- окно аукциона: слева список (иконка, название, коротко статы, цена) и выбор цвета героя; справа карточка выбранного товара
+const SL := Rect2(20, 34, 184, 186)     # список
+const ROW := 26
+const SW0 := Vector2(24, 240)           # первый квадратик цвета
+const BTN := Rect2(220, 236, 230, 16)   # кнопка «Торговаться»
+func srow(k: int) -> Rect2: return Rect2(SL.position.x, SL.position.y + (k - sscroll) * ROW, SL.size.x, ROW - 2)
+func sswatch(k: int) -> Rect2: return Rect2(SW0 + Vector2(k * 23, 0), Vector2(19, 14))
+func _sel(i: int) -> void:
+	scur = i; sdet = true; var l := slist(); var k := l.find(i); var vis := int(SL.size.y / ROW)
+	if k < sscroll: sscroll = k
+	elif k >= sscroll + vis: sscroll = k - vis + 1
+	main.snd("blip", -6)
+func _set_filt(f: String) -> void:   # цвет героя запоминается в сохранении
+	main.flags.shop_cls = f; sscroll = 0; sdet = false; var l := slist()
+	if l.size() > 0: scur = l[0]
+	main.save_game(); main.snd("blip", -4)
 func _shop_in(ev: InputEvent, mp: Vector2) -> void:
-	var n: int = main.SHOP.size()
+	var l := slist(); var k := l.find(scur); var fi := FILT.find(sfilt())
 	if ev is InputEventKey and ev.pressed and not ev.echo:
 		match ev.physical_keycode:
-			KEY_A, KEY_LEFT: scur = posmod(scur - 1, n); main.snd("blip", -6)
-			KEY_D, KEY_RIGHT: scur = posmod(scur + 1, n); main.snd("blip", -6)
-			KEY_W, KEY_UP, KEY_S, KEY_DOWN: scur = clampi(scur + (5 if scur < 5 else -5), 0, n - 1); main.snd("blip", -6)
-			KEY_1, KEY_2, KEY_3, KEY_4, KEY_5, KEY_6, KEY_7, KEY_8, KEY_9: scur = mini(ev.physical_keycode - KEY_1, n - 1); main.snd("blip", -6)
-			KEY_E, KEY_ENTER, KEY_SPACE: main.shop_try(scur)
-			KEY_ESCAPE: shop = false; main.snd("blip")
+			KEY_W, KEY_UP:
+				if l.size() > 0: _sel(l[maxi(0, k - 1)])
+			KEY_S, KEY_DOWN:
+				if l.size() > 0: _sel(l[mini(l.size() - 1, k + 1)])
+			KEY_A, KEY_LEFT: _set_filt(FILT[posmod(fi - 1, FILT.size())])
+			KEY_D, KEY_RIGHT: _set_filt(FILT[posmod(fi + 1, FILT.size())])
+			KEY_E, KEY_ENTER, KEY_SPACE:
+				if sdet: main.shop_try(scur)
+				elif l.size() > 0: _sel(l[maxi(0, k)])
+			KEY_ESCAPE:
+				if sdet: sdet = false
+				else: shop = false
+				main.snd("blip")
 	elif ev is InputEventMouseMotion:
-		for i in n:
-			if scard(i).has_point(mp): scur = i
-	elif ev is InputEventMouseButton and ev.pressed and ev.button_index == MOUSE_BUTTON_LEFT:
-		for i in n:
-			if scard(i).has_point(mp):
-				if scur == i: main.shop_try(i)
-				else: scur = i; main.snd("blip", -6)
-	elif ev is InputEventMouseButton and ev.pressed and ev.button_index == MOUSE_BUTTON_RIGHT: shop = false; main.snd("blip")
+		shover = -1
+		for j in l.size():
+			if srow(j).has_point(mp) and SL.has_point(mp): shover = l[j]
+	elif ev is InputEventMouseButton and ev.pressed:
+		if ev.button_index == MOUSE_BUTTON_WHEEL_UP: sscroll = maxi(0, sscroll - 1)
+		elif ev.button_index == MOUSE_BUTTON_WHEEL_DOWN: sscroll = clampi(sscroll + 1, 0, maxi(0, l.size() - int(SL.size.y / ROW)))
+		elif ev.button_index == MOUSE_BUTTON_RIGHT:
+			if sdet: sdet = false
+			else: shop = false
+		elif ev.button_index == MOUSE_BUTTON_LEFT:
+			for j in l.size():
+				if SL.has_point(mp) and srow(j).has_point(mp): _sel(l[j]); return
+			for j in FILT.size():
+				if sswatch(j).grow(1).has_point(mp): _set_filt(FILT[j]); return
+			if sdet and BTN.has_point(mp): main.shop_try(scur)
+func _frame(r: Rect2, c: Color, w := 1) -> void:
+	for q in w: draw_rect(r.grow(q), c, false, 1.0)
 func _shop() -> void:
-	draw_rect(Rect2(0, 0, 480, 270), Color(0.02, 0.01, 0.05, 0.6)); var r := Rect2(22, 6, 436, 260); draw_rect(r.grow(2), INK); panel(r, Color("1a1420f6"), GOLD)
-	for k in 26: draw_rect(Rect2(r.position + Vector2(8 + (k * 67) % 410, 6 + (k * 41) % 228), Vector2(3 + k % 3 * 2, 1)), Color("241c2a"))
-	txt(Vector2(0, 28), "АУКЦИОН ХИТРОВАНА", GOLD, 16, HORIZONTAL_ALIGNMENT_CENTER, 480)
-	draw_rect(Rect2(378, 18, 7, 7), INK); draw_rect(Rect2(379, 19, 5, 5), GOLD); draw_rect(Rect2(380, 20, 2, 2), Color("fff0a8"))
-	txt(Vector2(388, 25), "%d монет" % main.coins(), Color("fff0b4"))
-	for i in main.SHOP.size():
-		var it: Dictionary = main.SHOP[i]; var c := scard(i); var on: bool = i == scur; var sold: bool = main.sold(i)
-		panel(c, Color("2c2032f4") if on else Color("16121ef4"), GOLD if on else Color("54452f"))
-		if on: draw_rect(c.grow(1), Color("ffe274"), false, 1.0)
-		var ip := c.position + Vector2(16, 1 - (2 if on and int(tm * 3) % 2 else 0)); draw_rect(Rect2(c.position + Vector2(22, 42), Vector2(36, 4)), Color(0, 0, 0, 0.35))
-		draw_texture(main.tex("it_" + it.id), ip, Color(0.55, 0.55, 0.6) if sold else Color.WHITE)
-		draw_multiline_string(font, c.position + Vector2(3, 58), it.n, HORIZONTAL_ALIGNMENT_CENTER, c.size.x - 6, 8, 3, Color("fff0b4") if on else PAPER)
-		var pr: int = main.price(i); var base: int = it.p
-		if sold: txt(c.position + Vector2(0, 86), "ПРОДАНО", Color("45e06a"), 8, HORIZONTAL_ALIGNMENT_CENTER, c.size.x)
-		elif pr != base:
-			txt(c.position + Vector2(10, 86), str(base), Color("958aa6")); draw_line(c.position + Vector2(9, 82), c.position + Vector2(24, 82), Color("c8403a"))
-			txt(c.position + Vector2(30, 86), "→ %d" % pr, Color("ff7044"))
-		else: txt(c.position + Vector2(0, 86), "%d монет" % pr, GOLD, 8, HORIZONTAL_ALIGNMENT_CENTER, c.size.x)
-	var cur: Dictionary = main.SHOP[scur]
-	txt(Vector2(34, 232), cur.n + ": " + cur.d, Color("c9bfd8"), 8, HORIZONTAL_ALIGNMENT_LEFT, 412)
-	txt(Vector2(34, 246), "Хитрован:", GOLD); txt(Vector2(92, 246), "«" + smsg + "»", PAPER, 8, HORIZONTAL_ALIGNMENT_LEFT, 354)
-	txt(Vector2(0, 260), "WASD - выбор · E - торг: к20 + %d (убеждение) против к20 + 5 · ESC - уйти" % (main.R.P(main.plvl()) + int(main.C[main.heroes[main.lead].key].cha)), GOLD, 8, HORIZONTAL_ALIGNMENT_CENTER, 480)
+	draw_rect(Rect2(0, 0, 480, 270), Color(0.02, 0.01, 0.05, 0.6)); var r := Rect2(12, 6, 456, 258); draw_rect(r.grow(2), INK); panel(r, Color("1a1420f6"), GOLD)
+	txt(Vector2(22, 26), "АУКЦИОН ХИТРОВАНА", GOLD, 16)
+	draw_rect(Rect2(372, 15, 7, 7), INK); draw_rect(Rect2(373, 16, 5, 5), GOLD); txt(Vector2(382, 22), "%d монет" % main.coins(), Color("fff0b4"))
+	# ---- список слева
+	var l := slist(); var vis := int(SL.size.y / ROW); panel(SL.grow(2), Color("120e18f0"), Color("3a2f42"))
+	if l.is_empty(): txt(SL.position + Vector2(0, 20), "Для этого героя\nтоваров нет", DIM, 8, HORIZONTAL_ALIGNMENT_CENTER, SL.size.x)
+	for j in range(sscroll, mini(l.size(), sscroll + vis)):
+		var i: int = l[j]; var it: Dictionary = main.SHOP[i]; var rr := srow(j); var on := i == scur and sdet; var c := icol(it); var sold: bool = main.sold(i)
+		if on: draw_rect(rr, Color("2c2032"))
+		elif i == shover: draw_rect(rr, Color("221a28"))
+		draw_rect(Rect2(rr.position + Vector2(1, 1), Vector2(24, 22)), Color("0b0810")); _frame(Rect2(rr.position + Vector2(1, 1), Vector2(24, 22)), c)
+		draw_texture_rect(main.tex("it_" + it.id), Rect2(rr.position + Vector2(1, 0), Vector2(24, 24)), false, Color(0.5, 0.5, 0.55) if sold else Color.WHITE)
+		draw_rect(Rect2(rr.position.x + rr.size.x - 3, rr.position.y + 2, 2, ROW - 6), c)
+		txt(rr.position + Vector2(30, 10), fit(it.n, 112), Color("fff0b4") if on else PAPER, 8, HORIZONTAL_ALIGNMENT_LEFT, 112)
+		txt(rr.position + Vector2(30, 20), fit(str(it.get("st", "без особых свойств")), 148), DIM, 8, HORIZONTAL_ALIGNMENT_LEFT, 148)
+		var pr: int = main.price(i)
+		if sold: txt(rr.position + Vector2(0, 10), "ваше", Color("45e06a"), 8, HORIZONTAL_ALIGNMENT_RIGHT, rr.size.x - 6)
+		else: txt(rr.position + Vector2(0, 10), str(pr), Color("ff7044") if pr != int(it.p) else GOLD, 8, HORIZONTAL_ALIGNMENT_RIGHT, rr.size.x - 6)
+	if l.size() > vis:   # полоса прокрутки
+		var h := SL.size.y * vis / l.size(); draw_rect(Rect2(SL.end.x + 3, SL.position.y + SL.size.y * sscroll / l.size(), 2, h), Color("6a5a7a"))
+	# ---- выбор цвета героя (снизу слева)
+	var f := sfilt(); txt(Vector2(24, 234), "Цвет героя: " + CLS_N[f], DIM)
+	for j in FILT.size():
+		var q := sswatch(j); var k: String = FILT[j]
+		draw_rect(q.grow(1), INK)
+		draw_rect(q, main.C[k].c)
+		if k == f: _frame(q.grow(2), Color.WHITE)
+	# ---- карточка справа
+	var R := Rect2(212, 36, 246, 222); panel(R, Color("120e18f0"), Color("3a2f42"))
+	if not sdet:
+		txt(Vector2(R.position.x, 120), "Выберите товар слева", DIM, 8, HORIZONTAL_ALIGNMENT_CENTER, R.size.x)
+		txt(Vector2(R.position.x, 136), "WS - товар · AD - цвет героя", DIM, 8, HORIZONTAL_ALIGNMENT_CENTER, R.size.x)
+	else:
+		var it: Dictionary = main.SHOP[scur]; var c := icol(it); var ic := Rect2(R.position + Vector2(8, 8), Vector2(100, 100))
+		draw_rect(ic, Color("0b0810")); _frame(ic, c, 3); draw_texture_rect(main.tex("itb_" + it.id), Rect2(ic.position + Vector2(2, 2), Vector2(96, 96)), false)
+		var x := ic.end.x + 8; var w := R.end.x - x - 6
+		draw_multiline_string(font, Vector2(x, R.position.y + 18), it.n, HORIZONTAL_ALIGNMENT_LEFT, w, 16, 2, GOLD)
+		txt(Vector2(x, R.position.y + 56), ("Для: " + CLS_N[it.cls]) if it.get("cls", "") != "" else "Разное", c)
+		var pr: int = main.price(scur)
+		if main.sold(scur): txt(Vector2(x, R.position.y + 72), "Куплено", Color("45e06a"))
+		elif pr != int(it.p): txt(Vector2(x, R.position.y + 72), "Цена: %d (было %d)" % [pr, it.p], Color("ff7044"))
+		else: txt(Vector2(x, R.position.y + 72), "Цена: %d монет" % pr, GOLD)
+		txt(Vector2(x, R.position.y + 88), "Торг: к20+%d против к20+5" % (main.R.P(main.plvl()) + int(main.C[main.heroes[main.lead].key].cha)), DIM)
+		var y := ic.end.y + 14; var stats: Array = it.get("stats", [])
+		txt(Vector2(R.position.x + 8, y), "ХАРАКТЕРИСТИКИ", GOLD); y += 11
+		if stats.is_empty(): txt(Vector2(R.position.x + 8, y), "Без боевых свойств", DIM); y += 10
+		for q in stats:
+			txt(Vector2(R.position.x + 8, y), "· " + str(q[0]), PAPER); txt(Vector2(R.position.x + 8, y), str(q[1]), Color("8fdcff"), 8, HORIZONTAL_ALIGNMENT_RIGHT, R.size.x - 16); y += 10
+		y += 4; txt(Vector2(R.position.x + 8, y), "ЧТО ДЕЛАЕТ", GOLD); y += 4
+		draw_multiline_string(font, Vector2(R.position.x + 8, y + 7), it.d, HORIZONTAL_ALIGNMENT_LEFT, R.size.x - 16, 8, 3, Color("c9bfd8"))
+		if not main.sold(scur):
+			var hb := BTN.has_point(get_local_mouse_position()); panel(BTN, Color("3a2a1a") if hb else Color("261c14"), GOLD)
+			txt(BTN.position + Vector2(0, 11), "E - ТОРГОВАТЬСЯ", Color("fff0b4"), 8, HORIZONTAL_ALIGNMENT_CENTER, BTN.size.x)
+	txt(Vector2(212, 31), "Хитрован: «" + smsg + "»", PAPER, 8, HORIZONTAL_ALIGNMENT_LEFT, 246)
 func items() -> Array:
 	if page == "set": return [["ГРОМКОСТЬ: %d" % main.cfg.vol, "vol"], ["ПОЛНЫЙ ЭКРАН: " + ("ДА" if main.cfg.full else "НЕТ"), "full"], ["НАЗАД", "back"]]
 	if paused: return [["ВЕРНУТЬСЯ", "resume"], ["НАСТРОЙКИ", "set"], ["В ГЛАВНОЕ МЕНЮ", "menu"]]
@@ -279,6 +359,10 @@ func _ad(n: int) -> void:
 	draw_string(font, Vector2(36, 258), "E - дальше" + ("   ESC - хватит читать" if n > 0 else ""), HORIZONTAL_ALIGNMENT_LEFT, -1, 8, Color("8d7547"))
 	draw_string(font, Vector2(36, 258), "%d / %d" % [n + 1, Story.ADS.size()], HORIZONTAL_ALIGNMENT_RIGHT, 396, 8, Color("8d7547"))
 	if shown >= lines[li][1].length() and int(tm * 3) % 2: draw_rect(Rect2(446, 253, 5, 5), Color("7a1c24"))
+func fit(s: String, w: float, sz := 8) -> String:   # обрезает строку под ширину с многоточием
+	if font.get_string_size(s, HORIZONTAL_ALIGNMENT_LEFT, -1, sz).x <= w: return s
+	while s.length() > 1 and font.get_string_size(s + "...", HORIZONTAL_ALIGNMENT_LEFT, -1, sz).x > w: s = s.substr(0, s.length() - 1)
+	return s.strip_edges() + "..."
 func txt(p: Vector2, s: String, c := PAPER, sz := 8, al := HORIZONTAL_ALIGNMENT_LEFT, w := -1.0) -> void:
 	draw_string_outline(font, p, s, al, w, sz, 2, INK); draw_string(font, p, s, al, w, sz, c)
 func panel(r: Rect2, c := Color("16121ef4"), b := Color("54452f")) -> void:
