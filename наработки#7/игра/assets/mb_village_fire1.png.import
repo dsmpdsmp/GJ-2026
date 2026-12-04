@@ -2,16 +2,16 @@
 
 importer="texture"
 type="CompressedTexture2D"
-uid="uid://ihoa1gb2dave"
-path="res://.godot/imported/mb_village_fire.png-3c33f1097effdd27f568220605f1908a.ctex"
+uid="uid://crko5ub8h4olr"
+path="res://.godot/imported/mb_village_fire1.png-d375061389141fb7cf2453bbbbe26e6f.ctex"
 metadata={
 "vram_texture": false
 }
 
 [deps]
 
-source_file="res://assets/mb_village_fire.png"
-dest_files=["res://.godot/imported/mb_village_fire.png-3c33f1097effdd27f568220605f1908a.ctex"]
+source_file="res://assets/mb_village_fire1.png"
+dest_files=["res://.godot/imported/mb_village_fire1.png-d375061389141fb7cf2453bbbbe26e6f.ctex"]
 
 [params]
 

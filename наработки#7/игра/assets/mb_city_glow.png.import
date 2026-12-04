@@ -2,16 +2,16 @@
 
 importer="texture"
 type="CompressedTexture2D"
-uid="uid://b62tkhvgamhb2"
-path="res://.godot/imported/mb_cloud.png-a8763e4cd837270faf026039f5899124.ctex"
+uid="uid://iax5jof22td8"
+path="res://.godot/imported/mb_city_glow.png-e5f61c0e50a4cd624a4946f3c5377247.ctex"
 metadata={
 "vram_texture": false
 }
 
 [deps]
 
-source_file="res://assets/mb_cloud.png"
-dest_files=["res://.godot/imported/mb_cloud.png-a8763e4cd837270faf026039f5899124.ctex"]
+source_file="res://assets/mb_city_glow.png"
+dest_files=["res://.godot/imported/mb_city_glow.png-e5f61c0e50a4cd624a4946f3c5377247.ctex"]
 
 [params]
 
