@@ -41,6 +41,25 @@ var chase := Callable()
 var ti := 0.0
 var tele := 0.0
 var dieT := 0.0
+# статы по rules.gd: уровень, попадание, модификатор, число костей, кость, СЛ, спас, радиус и кд основной атаки
+var lvl := 1
+var hit := 5
+var mm := 3
+var nd := 1
+var die := 6
+var dc := 13
+var sv := 2
+var rng := 24.0
+var acd := 1.0
+var proj := ""
+# состояния от натуральных 20/1 (секунды) и защита от частых баффов в реалтайме
+var insp := 0.0
+var expo := 0.0
+var coll := 0.0
+var natcd := 0.0
+var dcd := 0.0
+var cd2 := 0.0
+var xp_given := false
 var spr: Sprite2D
 var mat: ShaderMaterial
 
@@ -57,7 +76,7 @@ func play_attack() -> void:
 	attack_t = 0.3; at = 0.0
 
 func tick(dt: float) -> void:
-	at += dt; attack_t = maxf(0, attack_t - dt); flash = maxf(0, flash - dt * 5); cd = maxf(0, cd - dt); stun = maxf(0, stun - dt); inv = maxf(0, inv - dt); rage = maxf(0, rage - dt); mark = maxf(0, mark - dt); tele = maxf(0, tele - dt)
+	at += dt; attack_t = maxf(0, attack_t - dt); flash = maxf(0, flash - dt * 5); cd = maxf(0, cd - dt); stun = maxf(0, stun - dt); inv = maxf(0, inv - dt); rage = maxf(0, rage - dt); mark = maxf(0, mark - dt); tele = maxf(0, tele - dt); insp = maxf(0, insp - dt); expo = maxf(0, expo - dt); coll = maxf(0, coll - dt); natcd = maxf(0, natcd - dt); dcd = maxf(0, dcd - dt); cd2 = maxf(0, cd2 - dt)
 	for i in 2: cds[i] = maxf(0, cds[i] - dt)
 	var row := 0
 	if absf(face.x) >= absf(face.y): row = 0 if face.x > 0 else 2

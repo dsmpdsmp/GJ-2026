@@ -1,13 +1,14 @@
 extends Node2D
 ## НАРАБОТКИ#5, глава 1 "Пропавший герцог".
-## Движок, графика и управление из НАРАБОТОК#3, правила боя: 1к20 против класса брони, урон костями.
+## Движок, графика и управление из НАРАБОТОК#3. Правила боя - rules.gd по «баланс.txt»: уровни 1-20, единая deal(), 20/1 дают бафф/дебафф.
 const Story = preload("res://scripts/story.gd")
+const R = preload("res://scripts/rules.gd")
 const Unit = preload("res://scripts/unit.gd")
 const UIS = preload("res://scripts/ui.gd")
 const T := 45.2548
 const PARTY := 4
 const MAXL := 48
-# hp - хиты, ac - класс брони, atk - бонус к попаданию, n к d + b - урон, cha - убеждение, dex - ловкость рук
+# боевые числа теперь в rules.gd (по «баланс.txt»); отсюда берутся только cha - убеждение, dex - ловкость рук, c - цвет
 const C := {
 	"fighter": {"hp": 64, "ac": 18, "atk": 6, "n": 1, "d": 8, "b": 4, "cd": 0.42, "r": 26, "proj": "", "cha": 1, "dex": 1, "c": Color("e8735a")},
 	"paladin": {"hp": 66, "ac": 18, "atk": 6, "n": 1, "d": 10, "b": 4, "cd": 0.6, "r": 28, "proj": "", "cha": 4, "dex": 0, "c": Color("5a8fd8")},
@@ -21,7 +22,7 @@ const C := {
 	"cultmage": {"hp": 25, "ac": 12, "atk": 4, "n": 1, "d": 6, "b": 0, "cd": 1.6, "r": 22, "proj": "", "spell": {"atk": 6, "n": 1, "d": 10, "b": 0}},
 	"dwarf": {"hp": 99, "ac": 10, "atk": 5, "n": 1, "d": 6, "b": 1, "cd": 1.0, "r": 20, "proj": ""},
 	"skeleton": {"hp": 30, "ac": 13, "atk": 4, "n": 1, "d": 6, "b": 2, "cd": 1.0, "r": 22, "proj": ""}}
-const AMB := {"board": 0.10, "square": 0.14, "village": 0.26, "house": 0.5, "house_open": 0.4}
+const AMB := {"board": 0.10, "square": 0.14, "village": 0.26, "house": 0.5, "house_open": 0.4, "auction": 0.42}
 const NPCS := ["guard", "clerk", "scout", "boy"]
 const ORDER := ["fighter", "paladin", "barbarian", "rogue", "mage", "cleric", "ranger", "necro"]
 const SLOTS := [Vector2(-18, -13), Vector2(-18, 13), Vector2(-36, 0), Vector2(-38, -24), Vector2(-38, 24)]
@@ -145,6 +146,16 @@ func load_room(n: String) -> void:
 		for x in walk.get_width():
 			if walk.get_pixel(x, y).r < 0.5: astar.set_point_solid(Vector2i(x, y))
 	for u in units: _room_mat(u)
+	ped_patches()
+var patches: Array = []
+func ped_patches() -> void:   # купленный с постамента товар исчезает: поверх фона кладётся заплатка с пустым постаментом
+	for p in patches: p.queue_free()
+	patches.clear()
+	if room != "auction": return
+	for i in info.get("patches", []).size():
+		if not sold(i): continue
+		var p := Sprite2D.new(); p.texture = tex("auction_ped%d" % i); p.centered = false; p.vframes = 6
+		var o: Array = info.patches[i]; p.position = Vector2(o[0], o[1]); p.frame = bg.frame; bg.add_child(p); patches.append(p)
 func _room_mat(u) -> void:
 	u.mat.set_shader_parameter("depth_tex", tex(room + "_depth")); u.mat.set_shader_parameter("room_size", Vector2(info.w, info.h))
 func near_free(q: Vector2) -> Vector2:
@@ -155,7 +166,7 @@ func near_free(q: Vector2) -> Vector2:
 			if free_at(z): return z
 	return q
 func add_unit(k: String, team: int, pos: Vector2, o := {}) -> Node2D:
-	var u = Unit.new(); u.ac = C.get(k, C.skeleton).ac; ysort.add_child(u); u.setup(self, k, team, near_free(pos), o); units.append(u); _room_mat(u); return u
+	var u = Unit.new(); u.ac = 10; ysort.add_child(u); u.setup(self, k, team, near_free(pos), o); units.append(u); _room_mat(u); return u
 func kill_node(u) -> void: units.erase(u); u.queue_free()
 func clear_field() -> void:
 	gen += 1
@@ -171,13 +182,34 @@ func place(at: Vector2, d: Vector2) -> void:
 func slot(i: int) -> Vector2:
 	var k := i if i < lead else i - 1
 	return SLOTS[clampi(k, 0, 4)].rotated(lead_dir.angle())
-func set_phase(p: String) -> void: phase = p; phase_t = 0.0
+func set_phase(p: String) -> void:
+	phase = p; phase_t = 0.0
+	if p == "wave" and flags.get("insp_next", false):
+		flags.erase("insp_next")
+		for h in heroes: h.insp = 3.0
 
 # ================================================================ сюжет
 func start_titles() -> void: state = "titles"; ui.titles(Story.TITLES, func(): start_game(ui.sel))
 func make_heroes(ids: Array) -> void:
 	state = "play"; flags = {}; party_ids = ids.duplicate()
-	for k in ids: heroes.append(add_unit(k, 0, Vector2(9, 9) * T, {"hp": float(C[k].hp), "hero": true, "spd": 82.0, "mem": 1}))
+	for k in ids: heroes.append(add_unit(k, 0, Vector2(9, 9) * T, {"hp": 1.0, "hero": true, "spd": 82.0, "mem": 1}))
+	hero_up(false)
+# ---------------- уровень и опыт партии (общие на всех: каждый герой получает полную сумму)
+func plvl() -> int: return int(flags.get("lvl", 1))
+func apply_stats(u, st: Dictionary, keep := true) -> void:
+	var r: float = clampf(u.hp / u.maxhp, 0.0, 1.0) if keep and u.maxhp > 0 else 1.0
+	u.lvl = st.lvl; u.maxhp = st.maxhp; u.ac = st.ac; u.hit = st.hit; u.mm = st.mm; u.nd = st.nd; u.die = st.die; u.dc = st.dc; u.sv = st.sv; u.rng = st.r; u.acd = st.acd; u.proj = st.proj
+	if not u.down: u.hp = maxf(1.0, roundf(u.maxhp * r))
+	if u.hero: u.mem = 2 if st.lvl >= 2 else 1   # усиленная 1 с 1-го уровня, усиленная 2 со 2-го
+func hero_up(keep := true) -> void:
+	for h in heroes: apply_stats(h, R.hero_stats(h.key, plvl()), keep)
+func gain_xp(x: int) -> void:
+	var L := plvl(); var xp: int = int(flags.get("xp", 0)) + x; var up := false
+	while L < 20 and xp >= R.XP_NEXT(L): xp -= R.XP_NEXT(L); L += 1; up = true
+	flags.xp = xp; flags.lvl = L
+	if up:
+		hero_up(); ui.toast("УРОВЕНЬ %d!" % L, 2.5); snd("ok")
+		for h in heroes: burst(h.p, Color("ffd94a"), 16); ring(h.p, 30, Color("ffd94a"), 0.5)
 func start_game(ids: Array) -> void:
 	make_heroes(ids); retry = enter_board; enter_board(); ui.fade = 1.0
 func say(l: Array, cb := Callable()) -> void: ui.say(l, cb)
@@ -199,7 +231,8 @@ func continue_game() -> void:
 	var d := read_save()
 	if d.is_empty(): return
 	make_heroes(d.party); flags = d.flags
-	for i in heroes.size(): heroes[i].mem = int(d.mem[i])
+	if not flags.has("lvl") and d.get("mem", []).size() > 0 and int(d.mem[0]) >= 2: flags.lvl = 2   # старое сохранение после карлика
+	hero_up(false)
 	retry = Callable(self, d.cp); retry.call(); ui.fade = 1.0
 var cfg := {"vol": 8, "full": false}
 func load_cfg() -> void:
@@ -219,17 +252,114 @@ func enter_board() -> void:
 	var at := [Vector2(10.5, 9.0), Vector2(4.4, 5.8), Vector2(6.8, 4.2), Vector2(5.8, 6.2)]
 	for i in heroes.size(): heroes[i].p = near_free(at[i] * T); heroes[i].face = (Vector2(5, 4) * T - heroes[i].p).normalized(); heroes[i].wait = i > 0
 	cam.position = w2s(heroes[0].p)
-	npc("scout", Vector2(12.2, 7.6), [Vector2(12.2, 7.6), Vector2(8.6, 3.2)]); npc("clerk", Vector2(3.4, 9.4), [Vector2(3.4, 9.4), Vector2(8.2, 8.2)]); npc("guard", Vector2(12.8, 3.4), [])
-	ui.objective = "Подойдите к доске заданий"; ui.hint = "WASD - ход · E - действие"
-	points = [{"p": Vector2(5.75, 4.75) * T, "t": "Читать объявления", "f": func(): say(Story.MEET + ads() + Story.ADS_END, took)}]
+	board_npcs(); board_points()
 	say(Story.START)
+func board_points() -> void:   # точки доски заданий: объявления, выход на площадь (после объявлений) и вход в аукцион по F (дверь красного дома сверху)
+	if flags.get("took", false):
+		ui.objective = "Идите на центральную площадь"; ui.hint = HINT2
+		points = [{"p": Vector2(13.0, 7.4) * T, "t": "На центральную площадь", "f": func(): go(enter_square), "exit": true},
+			{"p": Vector2(5.75, 4.75) * T, "t": "Читать объявления", "f": func(): say(ads()), "keep": true}]
+	else:
+		ui.objective = "Подойдите к доске заданий"; ui.hint = "WASD - ход · E - действие · F - войти"
+		points = [{"p": Vector2(5.75, 4.75) * T, "t": "Читать объявления", "f": func(): say(Story.MEET + ads() + Story.ADS_END, took)}]
+	points.append({"p": Vector2(1.6, 0.45) * T, "t": "Войти в аукцион", "key": "F", "f": func(): go(enter_auction), "exit": true})
+func board_npcs() -> void:
+	npc("scout", Vector2(12.2, 7.6), [Vector2(12.2, 7.6), Vector2(8.6, 3.2)]); npc("clerk", Vector2(3.4, 9.4), [Vector2(3.4, 9.4), Vector2(8.2, 8.2)]); npc("guard", Vector2(12.8, 3.4), [])
+func back_to_board() -> void:   # выход из аукциона: герои у двери углового дома, без вступления
+	load_room("board"); set_phase("room"); lead_dir = Vector2(0.7, 0.7)
+	var home := [Vector2(10.5, 9.0), Vector2(4.4, 5.8), Vector2(6.8, 4.2), Vector2(5.8, 6.2)]
+	for i in heroes.size():
+		var h = heroes[i]; h.wait = i > 0 and not flags.get("took", false)
+		if h.wait: h.p = near_free(home[i] * T); h.face = (Vector2(5, 4) * T - h.p).normalized()
+		else: h.p = near_free(Vector2(1.9, 1.3) * T + (Vector2.ZERO if i == lead else slot(i))); h.face = Vector2(0.3, 0.9).normalized()
+	cam.position = w2s(heroes[lead].p); board_npcs(); board_points()
 func ads() -> Array: return range(Story.ADS.size()).map(func(i): return ["ad%d" % i, Story.ADS[i][1]])
+const HINT2 := "ЛКМ/J - атака · ПРОБЕЛ - рывок|ПКМ/K и Q - навыки|TAB/1-4 - герой · ESC - меню"
 func took() -> void:
 	for h in heroes: h.wait = false
-	say(Story.TAKE, func():
-		ui.objective = "Идите на центральную площадь"; ui.hint = "ЛКМ/J - атака · ПРОБЕЛ - рывок|ПКМ/K и Q - навыки|TAB/1-4 - герой · ESC - меню"
-		points = [{"p": Vector2(13.0, 7.4) * T, "t": "На центральную площадь", "f": func(): go(enter_square), "exit": true},
-			{"p": Vector2(5.75, 4.75) * T, "t": "Читать объявления", "f": func(): say(ads()), "keep": true}])
+	flags.took = true
+	say(Story.TAKE, board_points)
+# ---------------- аукцион Хитрована (угловой дом с вывеской)
+const SHOP := [
+	{"id": "chips", "n": "Чухарики со вкусом густой анархии", "d": "Хрустят так громко, что соседи вступают в профсоюз.", "p": 75},
+	{"id": "turtle", "n": "Черепэшке «Къш»", "d": "Маленькая, гордая, в бандане. На «кыш» не реагирует принципиально.", "p": 75},
+	{"id": "brd", "n": "Брдыщ и шлепшлеп", "d": "Дубина «брдыщ» и тапки «шлепшлеп». Комплект, по отдельности не продаётся.", "p": 75},
+	{"id": "elixir", "n": "Элексир возрождения", "d": "Если вся партия падёт, разом поднимет всех на ноги. Сработает один раз.", "p": 75},
+	{"id": "bless", "n": "Благословение светлоликого", "d": "Тёплое, светится и греет душу. Инструкция к применению не прилагается.", "p": 75},
+	{"id": "staff", "n": "Посох папы Румынского", "d": "Подлинный. Почти. Сам папа Румынский им грозил, но так ни разу и не ударил.", "p": 75},
+	{"id": "herring", "n": "Селедка правосудия", "d": "Бьёт по морде несправедливости. Пахнет соответственно.", "p": 75},
+	{"id": "bracket", "n": "Гибкий кронштейн", "d": "Держит что угодно. А если не держит, то гнётся.", "p": 75},
+	{"id": "cheese", "n": "Сирни кубэг", "d": "Ровный кубик сыра с дырками. Твёрдый, пахучий, на вес золота.", "p": 75},
+	{"id": "kukich", "n": "Кукич", "d": "Обгрызенное яблоко. Кто грыз - не говорят. Зато дёшево.", "p": 25}]
+# где лежит товар: 4 постамента на ковре и 4 места на прилавке (клетки комнаты auction)
+const PED := [Vector2(3.1, 3.55), Vector2(4.9, 3.55), Vector2(3.1, 5.3), Vector2(4.9, 5.3)]   # постаменты (остальные товары - только в окне торговли)
+const COINS0 := 200   # монеты на старте
+const TEST_COINS := 10000   # ТЕСТ: разово добавляется при входе в аукцион; перед релизом поставить 0
+var trader = null
+func coins() -> int: return int(flags.get("coins", COINS0))
+func price(i: int) -> int: return int(flags.get("price", {}).get(SHOP[i].id, SHOP[i].p))
+func sold(i: int) -> bool: return flags.get("inv", []).has(SHOP[i].id)
+func enter_auction() -> void:
+	load_room("auction"); set_phase("room"); lead_dir = Vector2(1, -0.35).normalized()
+	for i in heroes.size():
+		var h = heroes[i]; h.p = near_free(Vector2(1.3, 5.6) * T + (Vector2.ZERO if i == lead else slot(i))); h.face = lead_dir
+	cam.position = w2s(heroes[lead].p)
+	trader = npc("clerk", Vector2(4.0, 1.05), []); trader.p = Vector2(4.0, 1.05) * T; trader.face = Vector2(0.2, 1).normalized()
+	ui.objective = "Аукцион Хитрована"
+	points = [{"p": Vector2(4.0, 2.45) * T, "t": "Торговаться с Хитрованом", "f": func(): open_shop(0), "keep": true},
+		{"p": Vector2(0.55, 5.6) * T, "t": "Выйти на площадь", "key": "F", "f": func(): go(back_to_board), "exit": true}]
+	if TEST_COINS > 0 and not flags.has("test_coins"): flags.test_coins = true; flags.coins = coins() + TEST_COINS
+	if not flags.has("met_trader"): flags.met_trader = true; say(Story.TRADER_HI)
+func open_shop(i: int) -> void:
+	if trader and is_instance_valid(trader): trader.face = (heroes[lead].p - trader.p).normalized()
+	ui.shop_open(i, Story.TRADER_ASK.pick_random())
+# ---- экономика по «баланс.txt»: торг = встречная Проверка (1к20 + P + навык). P героя = 2 (ур. 1-4), навык = cha ведущего героя.
+# Хитрован - торговец 3-го уровня: P 2 + M 3 = +5. Ничья - переброс. Натуральная 20 - автоуспех, натуральная 1 - автопровал.
+# Проигрыш: цена растёт на 5% базы за каждое очко разницы (минимум +1), но не выше x3 базы.
+# 20 у покупателя: «Вдохновение» - покупка по базовой цене (накрутка сгорает). 1 у покупателя: «Смятение» -2 к следующему торгу.
+const TRADER_MOD := 5
+const MARKUP_STEP := 0.05
+const PRICE_CAP := 3.0
+func shop_try(i: int) -> void:
+	var it: Dictionary = SHOP[i]; var pr := price(i)
+	if sold(i): ui.smsg = "Это уже ваше. Второго такого нет."; snd("fail", -6); return
+	if coins() < pr: ui.smsg = "Монет маловато: нужно %d, а у вас %d." % [pr, coins()]; snd("fail", -6); return
+	var k: String = heroes[lead].key; var pen := -2 if flags.get("confuse", false) else 0; flags.erase("confuse")
+	var ma: int = R.P(plvl()) + int(C[k].cha) + pen; var a := 0; var b := 0
+	while true:
+		a = randi_range(1, 20); b = randi_range(1, 20)
+		if a == 20 or a == 1 or b == 20 or b == 1 or a + ma != b + TRADER_MOD: break
+	var win: bool
+	if a == 20: win = true
+	elif a == 1: win = false
+	elif b == 1: win = true
+	elif b == 20: win = false
+	else: win = a + ma > b + TRADER_MOD
+	var gap: int = maxi(1, (b + TRADER_MOD) - (a + ma)); var base: int = it.p
+	var up: int = maxi(0, mini(maxi(1, ceili(base * MARKUP_STEP * gap)), int(base * PRICE_CAP) - pr))
+	var t2a := "УСПЕХ" if win else "НЕУДАЧА"
+	if a == 20: t2a = "ВДОХНОВЕНИЕ!"
+	elif a == 1: t2a = "СМЯТЕНИЕ"
+	ui.roll("Торг: " + it.n, -1, [{"k": k, "d": a, "m": ma, "ok": win, "t1": "%d %s %d = %d" % [a, "+" if ma >= 0 else "-", absi(ma), a + ma], "t2": t2a},
+		{"k": "trader", "n": "Хитрован", "c": Color("efc659"), "d": b, "m": TRADER_MOD, "ok": not win,
+		"t1": "%d + %d = %d" % [b, TRADER_MOD, b + TRADER_MOD], "t2": (("ПО БАЗЕ" if a == 20 else "ПРОДАЛ") if win else ("+%d к цене" % up if up > 0 else "ПОТОЛОК ЦЕНЫ"))}],
+		func(): shop_done(i, win, up, a))
+func shop_done(i: int, win: bool, up: int, nat: int) -> void:
+	var it: Dictionary = SHOP[i]; var p: Dictionary = flags.get("price", {})
+	if win:
+		var pay := int(it.p) if nat == 20 else price(i)
+		flags.coins = coins() - pay; var inv: Array = flags.get("inv", []); inv.append(it.id); flags.inv = inv; p.erase(it.id); flags.price = p; ped_patches()
+		ui.smsg = ("Ох, глаза у вас какие... Ладно, по базовой цене." if nat == 20 else Story.TRADER_WIN.pick_random()); ui.toast("Куплено: %s за %d" % [it.n, pay]); snd("ok")
+	else:
+		p[it.id] = price(i) + up; flags.price = p
+		if nat == 1: flags.confuse = true
+		ui.smsg = Story.TRADER_LOSE.pick_random() % price(i) + (" Вы что-то растерялись." if nat == 1 else "")
+	save_game()
+# награда за врагов: 5 x уровень x вес архетипа монет (половина опыта), опыт 10 x уровень x вес с поправкой на разницу уровней
+func loot(e) -> void:
+	if not R.MOBS.has(e.key) or e.team != 1: return
+	var w: float = R.ARCH[R.MOBS[e.key].arch].w; var c := int(round(5 * e.lvl * w)); flags.coins = coins() + c; gain_xp(R.xp_for(e.key, e.lvl, plvl()))
+	nums.append({"p": w2s(e.p) + Vector2(0, -44), "t": 0.9, "s": "+%d мон." % c, "c": Color("ffd75a")})
 func npc(k: String, at: Vector2, path: Array, spd := 34.0) -> Node2D:
 	var u = add_unit(k, 0, at * T, {"hp": 50.0, "sleep": true, "spd": spd}); u.patrol = path; u.face = Vector2.from_angle(randf() * TAU); return u
 # ---------------- площадь
@@ -248,14 +378,14 @@ func ask_guard() -> void:
 	say(Story.CORDON + Story.GUARD, func():
 		flags.guard = true; ui.objective = "Осмотритесь на площади"; points.clear()
 		later(3.0, func():
-			boy = npc("boy", Vector2(20.4, 13.4), [], 78.0); boy.chase = func(): boy.chase = Callable(); say(Story.BOY, deal)))
-func deal() -> void:
+			boy = npc("boy", Vector2(20.4, 13.4), [], 78.0); boy.chase = func(): boy.chase = Callable(); say(Story.BOY, boy_deal)))
+func boy_deal() -> void:
 	ui.choose(Story.BOY_Q, Story.BOY_OPT, func(i):
 		if i == 0: say(Story.BOY_YES, func(): set_out()); return
-		if not flags.has("boy_no"): flags.boy_no = true; say(Story.BOY_NO, deal); return
+		if not flags.has("boy_no"): flags.boy_no = true; say(Story.BOY_NO, boy_deal); return
 		say(Story.BOY_WAIT, func():
 			ui.objective = "Без мальчика следов нет. Поговорите с ним"
-			points = [{"p": boy.p, "u": boy, "t": "Поговорить с мальчиком", "f": func(): say(Story.BOY_AGAIN, deal), "keep": true}]))
+			points = [{"p": boy.p, "u": boy, "t": "Поговорить с мальчиком", "f": func(): say(Story.BOY_AGAIN, boy_deal), "keep": true}]))
 func set_out() -> void:
 	ui.objective = "Садитесь в повозку"
 	points = [{"p": Vector2(18.6, 13.3) * T, "t": "Ехать к базе культистов", "f": func(): say(Story.ROAD, func(): go(enter_village)), "exit": true}]
@@ -278,6 +408,7 @@ func enter_house() -> void:
 func slam() -> void:
 	points = []; load_room("house"); snd("door", 4); snd("boom", 0); shake = 8; ui.objective = ""; set_phase("ambush")
 	dwarf = add_unit("dwarf", 1, Vector2(7.6, 5.6) * T, {"hp": 99.0, "spd": 74.0, "ghost": true}); dwarf.modulate.a = 0.82; dwarf.ti = 0.6
+	apply_stats(dwarf, R.mob_stats("dwarf"), false); dwarf.maxhp = 99.0; dwarf.hp = 99.0; dwarf.dc = 12
 	say(Story.SLAM)
 func dwarf_ai(u, dt: float) -> void:
 	u.ti -= dt
@@ -299,44 +430,46 @@ func dwarf_ai(u, dt: float) -> void:
 		later(0.08 * k, func():
 			if not is_instance_valid(u) or u.sleep: return
 			for h in heroes:
-				if not h.down and not hit.has(h) and h.p.distance_to(u.p) < 18: hit.append(h); slash(h.p, dir); strike(C.dwarf, h, dir * 70))
+				if not h.down and not hit.has(h) and h.p.distance_to(u.p) < 18: hit.append(h); slash(h.p, dir); deal(u, h, {}, dir * 70))
 func calm() -> void:
 	if talk_cd > 0: return
 	var k: String = heroes[lead].key; var sg := func(v): return "+ %d" % v
-	var dc := 20 if razor else 15; var o := [Story.DWARF_OPT[0] % [sg.call(C[k].cha), dc]]; var act := ["talk"]
-	if razor: o.append(Story.DWARF_OPT[1] % [sg.call(C[k].dex), 13]); act.append("razor")
+	var pc: int = R.P(plvl()) + int(C[k].cha); var pd: int = R.P(plvl()) + int(C[k].dex)   # проверка: 1к20 + P + навык
+	var dc := 18 if razor else 14; var o := [Story.DWARF_OPT[0] % [sg.call(pc), dc]]; var act := ["talk"]
+	if razor: o.append(Story.DWARF_OPT[1] % [sg.call(pd), 12]); act.append("razor")
 	o.append(Story.DWARF_OPT[2]); act.append("no")
 	ui.choose("Бросает %s. Чтобы бросил другой герой: отойти и TAB" % Story.NAMES[k], o, func(i):
 		talk_cd = 1.2
 		if act[i] == "talk":
-			check("УБЕЖДЕНИЕ", dc, C[k].cha, func(ok):
+			check("УБЕЖДЕНИЕ", dc, pc, func(ok):
 				if ok: dwarf_calm()
 				else: say(Story.DWARF_FAIL, rampage))
 		elif act[i] == "razor":
-			check("ЛОВКОСТЬ РУК", 13, C[k].dex, func(ok):
+			check("ЛОВКОСТЬ РУК", 12, pd, func(ok):
 				if ok: razor = false; swap_dwarf(); say(Story.DWARF_RAZOR)
 				else: say(Story.DWARF_FAIL2, rampage)))
 func swap_dwarf() -> void: dwarf.spr.texture = tex("dwarf2"); snd("swing", 2, 1.8); burst(dwarf.p, Color("d3dee0"), 14)
 func rampage() -> void:   # неудача: карлик продолжает буянить, хиты уменьшаются
 	talk_cd = 1.6; shake = 6; snd("boom", 0, 1.3); aoe_fx(dwarf.p, 80, Color("93d8e4")); dwarf.ti = 1.6
 	for h in heroes:
-		if not h.down and h.p.distance_to(dwarf.p) < 110: hurt(h, randi_range(1, 6), (h.p - dwarf.p).normalized() * 120)
+		if not h.down and h.p.distance_to(dwarf.p) < 110: deal(dwarf, h, {"t": "save", "n": 2, "d": 4, "m": false}, (h.p - dwarf.p).normalized() * 120)   # Буйство: 2к4, спас СЛ 12
 func dwarf_calm() -> void:
 	set_phase("room"); points = []; dwarf.sleep = true; dwarf.dash = 0.0; dwarf.tele = 0.0; swap_dwarf(); dwarf.face = (heroes[lead].p - dwarf.p).normalized(); cam_to = w2s(dwarf.p)
 	say(Story.DWARF_OK, func():
 		cam_to = null; flags.dwarf = true; revive_all(); load_room("house_open"); snd("door"); ui.objective = "Выйдите из дома"
-		for h in heroes: h.mem = 2; heal(h, h.maxhp)
-		points = [{"p": Vector2(6.0, 5.0) * T, "t": "Осмотреть тело", "f": func(): say(Story.BODY)}, {"p": Vector2(0.6, 4) * T, "t": "Выйти", "f": func(): go(enter_village), "exit": true}])
+		gain_xp(100)   # усмирили карлика: опыт за событие, партия выходит на 2-й уровень (открывается вторая усиленная атака)
+		for h in heroes: heal(h, h.maxhp)
+		points = [{"p": Vector2(3.3, 4.3) * T, "t": "Осмотреть тело", "f": func(): say(Story.BODY)}, {"p": Vector2(0.6, 4) * T, "t": "Выйти", "f": func(): go(enter_village), "exit": true}])
 # ---------------- засада и Гравано
 func ambush() -> void:
 	points = []; ui.objective = ""; kills = 0
-	for i in 5: spawn("cultist", i * TAU / 5 + 0.4)
+	for i in 4: spawn("cultist", i * TAU / 4 + 0.4)
 	for i in 3: spawn("cultmage", i * TAU / 3 + 1.1)
 	shake = 5; snd("boom", 0, 0.7)
 	say(Story.AMBUSH, func(): set_phase("wave"); ui.objective = "Отбейтесь от культистов"; spawnq = ["cultist", "cultmage", "cultist", "cultmage", "cultist", "cultist"]; spawn_t = 4.0)
 func spawn(k: String, a := randf() * TAU) -> void:
 	var q: Vector2 = heroes[lead].p + Vector2.from_angle(a) * randf_range(125, 165)
-	var u = add_unit(k, 1, q.clamp(Vector2(40, 40), Vector2(info.wx - 40, info.wy - 40)), {"hp": float(C[k].hp), "spd": 60.0}); u.face = (heroes[lead].p - u.p).normalized(); u.cd = randf_range(0.6, 1.8); burst(u.p, Color("6a625c"), 16)
+	var st := R.mob_stats(k); var u = add_unit(k, 1, q.clamp(Vector2(40, 40), Vector2(info.wx - 40, info.wy - 40)), {"hp": st.maxhp, "spd": 60.0}); apply_stats(u, st, false); u.face = (heroes[lead].p - u.p).normalized(); u.cd = randf_range(0.6, 1.8); burst(u.p, Color("6a625c"), 16)
 func battle_done() -> void:
 	if bot: print("BOT battle party=%.2f" % party())
 	set_phase("room"); revive_all(); ui.objective = ""; nos = 0
@@ -361,14 +494,19 @@ func revive_all() -> void:
 	for h in heroes:
 		if h.down: h.down = false; h.hp = h.maxhp * 0.5
 func check(title: String, dc: int, mod: int, cb: Callable) -> void:   # проверка: 1к20 + бонус, "грязная" двадцатка считается
-	var d := randi_range(1, 20); var ok: bool = d + mod >= dc or d == 20
+	if flags.get("confuse", false): mod -= 2; flags.erase("confuse")   # Смятение от прошлой единицы
+	var d := randi_range(1, 20); var ok: bool = (d + mod >= dc or d == 20) and d != 1
+	if d == 20: flags.insp_next = true   # Вдохновение на начало ближайшего боя
+	if d == 1: flags.confuse = true
 	ui.roll(title, dc, [{"k": heroes[lead].key, "d": d, "m": mod, "ok": ok}], func(): cb.call(ok))
 
 # ================================================================ цикл
 func busy() -> bool: return state != "play" or ui.active() or switching
 func fighting() -> bool: return phase == "wave"
 func _process(dt: float) -> void:
-	dt = minf(dt, 0.05); tm += dt; bg.frame = int(tm * 8) % 6; bg.visible = state == "play"
+	dt = minf(dt, 0.05); tm += dt; bg.frame = int(tm * 8) % 6
+	for p in patches: p.frame = bg.frame
+	bg.visible = state == "play"
 	if bot: _bot(dt)
 	if state == "play" and heroes.size() > 0:
 		var b := busy()
@@ -422,7 +560,7 @@ func walk_to(u, q: Vector2, dt: float, k := 1.0) -> void:
 			if o != u and not o.dead and absf(o.p.x - u.p.x) < 12 and absf(o.p.y - u.p.y) < 12 and o.p != u.p: sep += (u.p - o.p).normalized() * 0.4
 		move(u, (dir + sep).limit_length(1.2) * minf(u.spd * k, d.length() / dt), dt); u.face = dir; u.moving = true
 func auto_aim(u) -> Vector2:
-	kb_aim = true; var e = nearest(u, maxf(C[u.key].r * 1.3, 60))
+	kb_aim = true; var e = nearest(u, maxf(u.rng * 1.3, 60))
 	aim = (e.p - u.p).normalized() if e else u.face
 	return aim
 func input_dir() -> Vector2:
@@ -467,6 +605,10 @@ func _sim(dt: float) -> void:
 		spawn_t -= dt
 		if spawn_t <= 0: spawn_t = 0.45; spawn(spawnq.pop_front())
 	if phase == "wave" and spawnq.is_empty() and foes(0).is_empty(): battle_done()
+	if heroes.all(func(q): return q.down) and not restarting and flags.get("inv", []).has("elixir"):   # Элексир возрождения
+		flags.inv.erase("elixir"); revive_all()
+		for z in heroes: z.hp = z.maxhp
+		ui.flash = 0.9; ui.toast("ЭЛЕКСИР ВОЗРОЖДЕНИЯ!", 3.0); snd("ok"); burst(heroes[lead].p, Color("ff9a3a"), 30); ring(heroes[lead].p, 80, Color("ffcf60"), 0.6)
 	if heroes.all(func(q): return q.down) and not restarting:
 		restarting = true; ui.toast("ПАРТИЯ ПАЛА. ЕЩЁ РАЗ")
 		later(2.0, func(): go(retry))
@@ -486,7 +628,7 @@ func npc_ai(u, dt: float) -> void:
 	else: walk_to(u, q, dt)
 func follower(u, dt: float) -> void:
 	if u.wait: return
-	var h = heroes[lead]; var rng: float = C[u.key].r
+	var h = heroes[lead]; var rng: float = u.rng
 	var e = nearest(u, rng if rng > 60 else 62.0)
 	var q := h.p + slot(heroes.find(u)) if not h.down else u.p as Vector2
 	if phase in ["ambush", "stumble", "dwarf"]: e = null   # призрака оружием не взять
@@ -494,7 +636,7 @@ func follower(u, dt: float) -> void:
 		var d: float = u.p.distance_to(e.p)
 		if rng < 60 and d > rng * 0.8: walk_to(u, e.p, dt)
 		elif u.p.distance_to(q) > 46: walk_to(u, q, dt, 1.15)
-		if d < rng and (rng < 60 or clear_line(u.p, e.p)): u.face = (e.p - u.p).normalized(); attack(u, u.face, 1.9)
+		if d < rng and (rng < 60 or clear_line(u.p, e.p)): u.face = (e.p - u.p).normalized(); attack(u, u.face, 1.6)
 		if randf() < dt * 0.6:
 			if u.mem > 1 and u.cds[1] <= 0 and foes(0).size() > 3: skill(u, 1, u.face)
 			elif u.mem > 0 and u.cds[0] <= 0: skill(u, 0, u.face)
@@ -506,40 +648,112 @@ func soldier(u, dt: float) -> void:
 	if u == guest:   # проводник идёт впереди и ждёт отставших
 		if points.size() > 0 and u.p.distance_to(heroes[lead].p) < 110 and u.p.distance_to(points[0].p) > 24: walk_to(u, points[0].p, dt)
 		return
-	var c: Dictionary = C.get(u.key, C.skeleton)
 	var e = nearest(u, 420.0, u.team == 0)
 	if not e:
 		if u.team == 0 and not heroes[lead].down and u.p.distance_to(heroes[lead].p) > 40: walk_to(u, heroes[lead].p, dt, 1.1)
 		return
 	var d: float = u.p.distance_to(e.p)
 	if u.key == "cultmage" and d > 26:
+		if u.cd2 <= 0 and d < 150 and clear_line(u.p, e.p): cursed_sign(u, e.p); return   # Проклятый знак
 		if d > 130 or not clear_line(u.p, e.p): walk_to(u, e.p, dt)
-		elif u.cd <= 0: u.face = (e.p - u.p).normalized(); u.cd = 1.6 * randf_range(0.9, 1.3); u.play_attack(); snd("bolt", -4, 0.7); shoot(u, u.face, "hex", 0, 120.0, false, c.spell)
+		elif u.cd <= 0: u.face = (e.p - u.p).normalized(); u.cd = u.acd * randf_range(0.9, 1.3); u.play_attack(); snd("bolt", -4, 0.7); shoot(u, u.face, "hex", {"d": 10}, 120.0)
 		return
-	if d > c.r * 0.85 + (8 if e.boss else 0): walk_to(u, e.p, dt)
+	if u.key == "cultist" and u.team == 1 and u.cd2 <= 0 and d > 34 and d < 95 and clear_line(u.p, e.p):   # Фанатичный выпад: рывок до 2 клеток + 2к8+M
+		u.cd2 = 9.0; var dir: Vector2 = (e.p - u.p).normalized(); u.face = dir; u.dash = 0.22; u.dashv = dir * 380; u.play_attack(); snd("swing", -2, 0.8)
+		later(0.24, func():
+			if is_instance_valid(u) and not u.dead and is_instance_valid(e) and u.p.distance_to(e.p) < 34: slash(e.p, dir); deal(u, e, {"k": 2}, dir * 90))
+		return
+	if d > u.rng * 0.85 + (8 if e.boss else 0): walk_to(u, e.p, dt)
 	elif u.cd <= 0:
-		u.face = (e.p - u.p).normalized(); u.cd = c.cd * randf_range(1.0, 1.4); u.play_attack(); snd("swing", -8); slash(u.p + u.face * 8, u.face); strike(c, e, u.face * 60)
+		u.face = (e.p - u.p).normalized(); u.cd = u.acd * randf_range(1.0, 1.4); u.play_attack(); snd("swing", -8); slash(u.p + u.face * 8, u.face); deal(u, e, {}, u.face * 60)
+func cursed_sign(u, at: Vector2) -> void:   # спасбросок против СЛ культиста, провал - Метка (урон x1.5) на 5 с, единица - на 10 с
+	u.cd2 = 12.0; u.cd = 1.0; u.face = (at - u.p).normalized(); u.play_attack(); snd("bolt", -2, 0.5); ring(at, 40, Color("ff3a28"), 0.8)
+	later(0.8, func():
+		if not is_instance_valid(u) or u.dead: return
+		aoe_fx(at, 40, Color("ff3a28"))
+		for h in foes(u.team):
+			if h.p.distance_to(at) < 40 and not h.inf:
+				var r := randi_range(1, 20)
+				if r == 20: nat(h, "coll")
+				elif r == 1 or r + h.sv + (2 if h.coll > 0 else 0) < u.dc + (2 if u.insp > 0 else 0):
+					h.mark = 10.0 if r == 1 else 5.0; burst(h.p, Color("ff3a28"), 10); nums.append({"p": w2s(h.p) + Vector2(0, -40), "t": 0.8, "s": "МЕТКА", "c": Color("ff5a40")}))
 func attack(u, dir: Vector2, slow := 1.0) -> void:
 	if u.cd > 0: return
-	var c: Dictionary = C[u.key]; u.cd = c.cd * slow * (0.6 if u.rage > 0 else 1.0); u.face = dir; u.play_attack()
-	if c.proj != "": snd("bolt" if c.proj != "arrow" else "swing", -5); shoot(u, dir, c.proj, 0, 230.0, false, c); return
+	u.cd = u.acd * slow / (1.4 if u.rage > 0 else 1.0); u.face = dir; u.play_attack()
+	if u.proj != "": snd("bolt" if u.proj != "arrow" else "swing", -5); shoot(u, dir, u.proj, {}, 230.0); return
 	snd("swing", -3); slash(u.p + dir * 8, dir)
+	var hits := []; var best = null; var bd := 1e9
 	for e in foes(u.team):
 		var d: Vector2 = e.p - u.p
-		if d.length() < c.r + (12 if e.boss else 0) and (d.length() < 12 or dir.dot(d.normalized()) > 0.2): strike(c, e, dir * 80, 1.6 if u.rage > 0 else 1.0)
+		if d.length() < u.rng + (12 if e.boss else 0) and (d.length() < 12 or dir.dot(d.normalized()) > 0.2):
+			hits.append(e)
+			if d.length() < bd: bd = d.length(); best = e
+	if best == null: return
+	if u.key == "fighter":   # удар мечом по цели, остальные в конусе получают M (рассечение)
+		if deal(u, best, {}, dir * 80).hit:
+			for e in hits:
+				if e != best: hurt(e, u.mm, dir * 40)
+	elif u.key == "barbarian":
+		for e in hits: deal(u, e, {}, dir * 80)
+	else: deal(u, best, sneak(u, best), dir * 80)
+func sneak(u, e) -> Dictionary:   # скрытая атака плута +nк6: цель оглушена, помечена или в клещах (союзник с другой стороны)
+	if u.key != "rogue": return {}
+	var ok: bool = e.stun > 0 or e.mark > 0
+	for h in units:
+		if not ok and h != u and h.team == u.team and not h.dead and not h.down and not h.sleep and h.p.distance_to(e.p) < 32 and (h.p - e.p).dot(u.p - e.p) < 0: ok = true
+	return {"bonus": [u.nd, 6]} if ok else {}
 func dice(n: int, d: int, b: int) -> int:
 	var s := b
 	for i in n: s += randi_range(1, d)
 	return s
-func strike(c: Dictionary, e, kb: Vector2, mul := 1.0) -> void:   # 1к20 + бонус против класса брони
-	if e.dead or e.down or e.inv > 0: return
-	if e.ghost: hurt(e, 0, kb); return
-	var r := randi_range(1, 20)
-	if r == 1 or (r < 20 and r + int(c.atk) < e.ac):
-		nums.append({"p": w2s(e.p) + Vector2(randf_range(-6, 6), -34), "t": 0.5, "s": "МИМО", "c": Color("958aa6")}); return
-	if r == 20: nums.append({"p": w2s(e.p) + Vector2(0, -44), "t": 0.8, "s": "КРИТ", "c": Color("ffd94a")})
-	hurt(e, dice(c.n * (2 if r == 20 else 1), c.d, c.b) * mul, kb)
-func shoot(u, dir: Vector2, k: String, dmg: float, sp: float, pierce := false, st = null) -> void: projs.append({"p": u.p + dir * 8, "v": dir * sp, "k": k, "d": dmg, "t": 1.4, "team": u.team, "pierce": pierce, "hit": [], "st": st})
+func nat(u, kind: String) -> void:   # бафф или дебафф от натуральных 20/1, не чаще раза в 3 с; одинаковые не складываются
+	if u.natcd > 0: return
+	u.natcd = 3.0
+	var t := ""
+	match kind:
+		"insp": u.insp = 3.0; t = "ВДОХНОВЕНИЕ"
+		"expo": u.expo = 3.0; t = "РАСКРЫТ"
+		"coll": u.coll = 3.0; t = "СОБРАН"
+	nums.append({"p": w2s(u.p) + Vector2(0, -50), "t": 0.8, "s": t, "c": Color("8fdcff") if kind != "expo" else Color("ff8a6a")})
+## Единый урон для всех (баланс.txt): max(1, floor((K x крит + M) x min(2, множители) x спас)).
+## spec: t = "atk" | "save" | "auto"; k - множитель числа костей (2n, 3n); n - число костей явно; d - кость (по умолчанию оружие);
+## m - прибавлять M; add - плюс к урону; bonus = [n, d] доп. кости (скрытая атака); adv - преимущество.
+func deal(src, e, spec: Dictionary, kb := Vector2.ZERO) -> Dictionary:
+	var res := {"hit": false, "ctrl": false, "ext": false, "dmg": 0}
+	if e == null or not is_instance_valid(e) or e.dead or e.down or e.inv > 0: return res
+	if e.ghost: hurt(e, 0, kb); return res
+	var ok_src: bool = src != null and is_instance_valid(src)
+	var ib := 2 if ok_src and src.insp > 0 else 0
+	var t: String = spec.get("t", "atk"); var crit := false; var half := false
+	if t == "atk":
+		var r := randi_range(1, 20)
+		if spec.get("adv", false): r = maxi(r, randi_range(1, 20))
+		if r == 1 or (r < 20 and r + (src.hit if ok_src else 5) + ib < e.ac - (2 if e.expo > 0 else 0)):
+			if r == 1 and ok_src: nat(src, "expo")
+			nums.append({"p": w2s(e.p) + Vector2(randf_range(-6, 6), -34), "t": 0.5, "s": "МИМО", "c": Color("958aa6")}); return res
+		if r == 20:
+			crit = true; nums.append({"p": w2s(e.p) + Vector2(0, -44), "t": 0.8, "s": "КРИТ", "c": Color("ffd94a")})
+			if ok_src: nat(src, "insp")
+	elif t == "save":
+		var r := randi_range(1, 20)
+		if r == 20:
+			nat(e, "coll"); nums.append({"p": w2s(e.p) + Vector2(0, -34), "t": 0.6, "s": "УВЕРНУЛСЯ", "c": Color("8fdcff")}); return res
+		if r == 1: res.ext = true
+		elif r + e.sv + (2 if e.coll > 0 else 0) >= (src.dc if ok_src else 12) + ib: half = true
+	var n: int = int(spec.get("n", (src.nd if ok_src else 1) * int(spec.get("k", 1))))
+	var K := R.roll(n * (2 if crit else 1), int(spec.get("d", src.die if ok_src else 6)))
+	var b: Array = spec.get("bonus", [])
+	if b.size() == 2: K += R.roll(int(b[0]) * (2 if crit else 1), int(b[1]))
+	var base: float = K + ((src.mm if ok_src else 0) if spec.get("m", true) else 0) + int(spec.get("add", 0))
+	var mul := 1.0
+	if ok_src and src.rage > 0: mul *= 1.4
+	if e.mark > 0: mul *= 1.5
+	if e == guest: mul *= 0.25
+	var dmg := maxi(1, int(floor(base * minf(2.0, mul) * (0.5 if half else 1.0))))
+	hurt(e, dmg, kb)
+	res.hit = true; res.dmg = dmg; res.ctrl = not half and not e.boss
+	return res
+func shoot(u, dir: Vector2, k: String, spec: Dictionary, sp: float, pierce := false) -> void: projs.append({"p": u.p + dir * 8, "v": dir * sp, "k": k, "src": u, "spec": spec, "t": 1.4, "team": u.team, "pierce": pierce, "hit": []})
 func _projs(dt: float) -> void:
 	for q in projs.duplicate():
 		q.p += q.v * dt; q.t -= dt
@@ -548,8 +762,11 @@ func _projs(dt: float) -> void:
 		for e in foes(q.team):
 			if e.p.distance_to(q.p) < (16 if e.boss else 10) and not q.hit.has(e):
 				q.hit.append(e)
-				if q.st != null: strike(q.st, e, q.v.normalized() * 50)
-				else: hurt(e, q.d, q.v.normalized() * 50)
+				var g = q.spec.get("grp")   # веер ножей: не больше 2 ножей в одну цель
+				if g != null:
+					if int(g.get(e, 0)) >= 2: continue
+					g[e] = int(g.get(e, 0)) + 1
+				deal(q.src, e, q.spec, q.v.normalized() * 50)
 				if not q.pierce: projs.erase(q); break
 func _meteors(dt: float) -> void:
 	for m in meteors.duplicate():
@@ -566,8 +783,6 @@ func hurt(e, dmg: float, kb: Vector2) -> void:
 	if e.dead or e.down or e.inv > 0: return
 	if e.ghost:
 		nums.append({"p": w2s(e.p) + Vector2(randf_range(-6, 6), -28), "t": 0.6, "s": "НАСКВОЗЬ", "c": Color("93d8e4")}); burst(e.p, Color("93d8e4"), 4); return
-	if e == guest: dmg *= 0.25
-	if e.mark > 0: dmg *= 2
 	e.flash = 0.18 if e.boss else 0.8; e.kb = kb * (0.0 if e.boss else 1.0); snd("hit", -8)
 	nums.append({"p": w2s(e.p) + Vector2(randf_range(-6, 6), -34), "t": 0.6, "s": str(int(round(dmg))) if not e.inf else "0", "c": Color("ffe274") if e.team == 1 else Color("ff6a50")})
 	if e.inf: return
@@ -581,71 +796,83 @@ func hurt(e, dmg: float, kb: Vector2) -> void:
 		elif e == guest: e.hp = e.maxhp
 		else:
 			e.dead = true
-			if e.team == 1: kills += 1
+			if e.team == 1: kills += 1; loot(e)
 			if e.key in ["skeleton", "wraith", "boss"]: burst(e.p, Color("b25cff"), 12)
 			else: gore(e.p, 12)
 func heal(u, v: float) -> void:
 	u.hp = minf(u.maxhp, u.hp + v); burst(u.p, Color("ffe274"), 8); nums.append({"p": w2s(u.p) + Vector2(0, -34), "t": 0.8, "s": "+%d" % int(v), "c": Color("7dff7a")})
 func aoe_fx(c: Vector2, r: float, col: Color) -> void: ring(c, r, col); burst(c, col, 20); booms.append({"p": c, "t": 0.35, "c": col})
-func aoe(c: Vector2, r: float, dmg: float, team: int, st := 0.0, col := Color.WHITE) -> void:
+func aoe(c: Vector2, r: float, src, spec: Dictionary, st := 0.0, col := Color.WHITE) -> void:   # каждая цель спасается сама; успех - половина урона и без оглушения
 	aoe_fx(c, r, col)
-	for e in foes(team):
+	for e in foes(src.team):
 		if e.p.distance_to(c) < r + (8 if e.boss else 0):
-			var saved: bool = not e.hero and randi_range(1, 20) >= 11   # спасбросок: половина урона и без оглушения
-			hurt(e, ceilf(dmg * 0.5) if saved else dmg, (e.p - c).normalized() * 130)
-			if not e.boss and not saved: e.stun = maxf(e.stun, st * 0.7)
+			var res := deal(src, e, spec, (e.p - c).normalized() * 130)
+			if res.ctrl and st > 0: e.stun = maxf(e.stun, st * (2.0 if res.ext else 1.0))
+func heal_roll(u, k: int) -> float: return float(R.roll(u.nd * k, 6) + u.mm)   # лечение: кости без броска точности
 func skill(u, i: int, dir: Vector2) -> void:
 	if u.mem <= i or u.cds[i] > 0 or u.down: return
-	u.cds[i] = [6.0, 18.0][i]; u.face = dir; u.play_attack(); var col: Color = C[u.key].c; snd("bolt" if i == 0 else "boom", -2, 0.8)
+	u.cds[i] = R.SKILL_CD[u.key][i]; u.face = dir; u.play_attack(); var col: Color = C[u.key].c; snd("bolt" if i == 0 else "boom", -2, 0.8)
 	if u == heroes[lead]: nums.append({"p": w2s(u.p) + Vector2(0, -40), "t": 1.0, "s": Story.SKILLS[u.key][i], "c": col})
 	match [u.key, i]:
-		["fighter", 0]: aoe(u.p + dir * 18, 30, 10, 0, 1.4, col)
-		["fighter", 1], ["barbarian", 0]:
-			u.dash = 0.3; u.dashv = dir * 400; u.inv = 0.5
+		["fighter", 0]: aoe(u.p + dir * 18, 30, u, {"t": "save"}, 1.0, col)   # Удар щитом: nк8+M, оглушение 1 с
+		["fighter", 1], ["barbarian", 0]:   # Рывок щитом 2nк8+M / Прыжок 2nк6+M с оглушением 1 с
+			var fr: bool = u.key == "fighter"
+			u.dash = 0.3; u.dashv = dir * 400; u.inv = 0.35
 			later(0.3, func():
-				if is_instance_valid(u): shake = 5; aoe(u.p, 50, 24 if i == 1 else 15, 0, 1.6, col))
-		["paladin", 0]: shake = 4; aoe(u.p + dir * 16, 44, 15, 0, 0.8, col)
-		["paladin", 1]:
+				if is_instance_valid(u): shake = 5; aoe(u.p, 50, u, {"t": "save", "k": 2, "d": 8 if fr else 6}, 0.0 if fr else 1.0, col))
+		["paladin", 0]: shake = 4; aoe(u.p, 44, u, {"t": "save", "k": 2, "d": 6}, 0.6, col)   # Удар молота вокруг себя
+		["paladin", 1]:   # Печать света: 6 импульсов за 3 с, nк4+1 врагам и столько же ОЗ союзникам
 			var c: Vector2 = u.p
 			for k in 6:
 				later(0.5 * k, func():
-					aoe(c, 74, 8, 0, 0.0, Color("ffe274"))
+					if not is_instance_valid(u): return
+					aoe(c, 74, u, {"t": "auto", "d": 4, "m": false, "add": 1}, 0.0, Color("ffe274"))
+					var v := float(R.roll(u.nd, 4) + 1)
 					for h in heroes:
-						if not h.down and h.p.distance_to(c) < 74: heal(h, 4))
-		["barbarian", 1]: u.rage = 8.0; burst(u.p, Color("ee2c24"), 30)
-		["rogue", 0]:
-			for k in 5: shoot(u, dir.rotated((k - 2) * 0.18), "knife", 9, 260.0)
-		["rogue", 1]:
+						if not h.down and h.p.distance_to(c) < 74: heal(h, v))
+		["barbarian", 1]: u.rage = 6.0; burst(u.p, Color("ee2c24"), 30)   # Кровавая ярость: урон x1.4, атаки чаще в 1.4 раза, ОЗ не ниже 1
+		["rogue", 0]:   # Веер ножей: 5 ножей по nк4+M, не больше 2 в одну цель
+			var g := {}
+			for k in 5: shoot(u, dir.rotated((k - 2) * 0.18), "knife", {"d": 4, "grp": g}, 260.0)
+		["rogue", 1]:   # Шаг в тень: телепорт за спину, атака с преимуществом 3nк6+M (+скрытая), неуязвимость 0.8 с
 			var e = nearest(u, 220.0)
-			if e: burst(u.p, Color("2c283c"), 20); u.p = near_free(e.p + (e.p - u.p).normalized() * 14); u.inv = 1.0; hurt(e, 40, Vector2.ZERO); burst(u.p, col, 20)
-		["mage", 0]:
+			if e:
+				burst(u.p, Color("2c283c"), 20); u.p = near_free(e.p + (e.p - u.p).normalized() * 14); u.inv = 0.8
+				var sp := {"k": 3, "d": 6, "adv": true}; sp.merge(sneak(u, e)); deal(u, e, sp, Vector2.ZERO); burst(u.p, col, 20)
+		["mage", 0]:   # Цепная молния: до 5 целей, прыжок 110, 2nк6+M, каждая спасается
 			var from: Vector2 = u.p; var hit := []
 			for k in 5:
 				var bd := 110.0; var b = null
 				for e in foes(0):
 					if not hit.has(e) and e.p.distance_to(from) < bd: bd = e.p.distance_to(from); b = e
 				if b == null: break
-				rings.append({"line": [w2s(from) + Vector2(0, -13), w2s(b.p) + Vector2(0, -13)], "t": 0.3, "m": 0.3, "c": Color("a6e4ff")}); hit.append(b); hurt(b, 13, Vector2.ZERO); from = b.p
-		["mage", 1]:
+				rings.append({"line": [w2s(from) + Vector2(0, -13), w2s(b.p) + Vector2(0, -13)], "t": 0.3, "m": 0.3, "c": Color("a6e4ff")}); hit.append(b); deal(u, b, {"t": "save", "k": 2, "d": 6}); from = b.p
+		["mage", 1]:   # Осколочный шторм: все в 260, каждый ровно один раз, 3nк6+M, оглушение 0.8 с
 			shake = 6
 			for e in foes(0):
-				if e.p.distance_to(u.p) < 260: aoe(e.p, 22, 22, 0, 1.0, Color("52a8ff"))
-		["cleric", 0]:
-			ring(u.p, 90, col)
+				if e.p.distance_to(u.p) < 260:
+					aoe_fx(e.p, 22, Color("52a8ff")); var res := deal(u, e, {"t": "save", "k": 3, "d": 6}, (e.p - u.p).normalized() * 80)
+					if res.ctrl: e.stun = maxf(e.stun, 0.8 * (2.0 if res.ext else 1.0))
+		["cleric", 0]:   # Лечение: +2nк6+M союзникам в 110
+			ring(u.p, 110, col)
 			for h in heroes:
-				if not h.down and h.p.distance_to(u.p) < 110: heal(h, 12)
-		["cleric", 1]:
-			ring(u.p, 150, col); revive_all()
-			for h in heroes: heal(h, h.maxhp * 0.5)
-		["ranger", 0]: shoot(u, dir, "arrow", 24, 340.0, true)
-		["ranger", 1]:
-			for k in 16: shoot(u, dir.rotated(k * TAU / 16), "arrow", 14, 240.0, true)
-		["necro", 0]:
+				if not h.down and h.p.distance_to(u.p) < 110: heal(h, heal_roll(u, 2))
+		["cleric", 1]:   # Круг воскрешения: поверженным в 150 - 30% ОЗ, остальным +2nк6+M
+			ring(u.p, 150, col)
+			for h in heroes:
+				if h.p.distance_to(u.p) >= 150: continue
+				if h.down: h.down = false; h.hp = roundf(h.maxhp * 0.3); burst(h.p, col, 16)
+				else: heal(h, heal_roll(u, 2))
+		["ranger", 0]: shoot(u, dir, "arrow", {"k": 2}, 340.0, true)   # Пробивной выстрел: 2nк8+M по каждому на линии
+		["ranger", 1]:   # Град стрел: 12 стрел по кругу, 2nк8+M
+			for k in 12: shoot(u, dir.rotated(k * TAU / 12), "arrow", {"k": 2}, 240.0, true)
+		["necro", 0]:   # Проклятие: всем в 110 nк6 и Метка (урон x1.5) на 5 с
 			for e in foes(0):
-				if e.p.distance_to(u.p) < 110: e.mark = 5.0; hurt(e, 8, Vector2.ZERO); burst(e.p, col, 8)
-		["necro", 1]:
+				if e.p.distance_to(u.p) < 110: e.mark = 5.0; deal(u, e, {"t": "auto", "d": 6, "m": false}); burst(e.p, col, 8)
+		["necro", 1]:   # Поднять павших: 3 скелета-миньона уровня L-2 на 12 с
+			var st := R.mob_stats("skeleton", maxi(1, u.lvl - 2))
 			for k in 3:
-				var z = add_unit("skeleton", 0, u.p + Vector2.from_angle(k * TAU / 3) * 20, {"hp": 30.0, "spd": 64.0, "life": 16.0}); burst(z.p, col, 14)
+				var z = add_unit("skeleton", 0, u.p + Vector2.from_angle(k * TAU / 3) * 20, {"hp": st.maxhp, "spd": 64.0, "life": 12.0}); apply_stats(z, st, false); burst(z.p, col, 14)
 func part(q: Vector2, v: Vector2, t: float, c: Color, z := 10.0, vz := 0.0) -> void: parts.append({"p": q, "v": v, "t": t, "c": c, "z": z, "vz": vz})
 func burst(q: Vector2, c: Color, n: int) -> void:
 	if parts.size() > 500: return
@@ -742,9 +969,9 @@ func cur_point():
 		var d: float = q.p.distance_to(heroes[lead].p)
 		if d < 30.0 and d < bd: bd = d; b = q
 	return b
-func interact() -> void:
+func interact(k := "E") -> void:
 	var q = cur_point()
-	if q == null or fighting(): return
+	if q == null or fighting() or q.get("key", "E") != k: return
 	snd("blip")
 	if q.has("mem"): points.erase(q)
 	q.f.call()
@@ -756,6 +983,7 @@ func _unhandled_input(ev: InputEvent) -> void:
 	if ev is InputEventKey and ev.pressed and not ev.echo:
 		match ev.physical_keycode:
 			KEY_E: interact()
+			KEY_F: interact("F")
 			KEY_ESCAPE: ui.pause()
 			KEY_Q: skill(h, 1, auto_aim(h) if kb_aim else aim)
 			KEY_K: skill(h, 0, auto_aim(h))
@@ -770,11 +998,10 @@ func cycle() -> void:
 	for k in heroes.size():
 		var n := (lead + 1 + k) % heroes.size()
 		if not heroes[n].down and not heroes[n].wait: set_lead(n); return
-func do_dash() -> void:
+func do_dash() -> void:   # рывок только вперёд, куда смотрит герой; кулдаун 1 с, неуязвимость 0.3 с
 	var h = heroes[lead]
-	if h.dash > 0 or h.inv > 0 or h.down: return
-	var d := input_dir()
-	h.dash = 0.15; h.dashv = (d if d != Vector2.ZERO else aim) * 300; h.inv = 0.4; snd("swing", 0, 0.7)
+	if h.dash > 0 or h.dcd > 0 or h.down or h.stun > 0: return
+	h.dash = 0.15; h.dashv = h.face.normalized() * 300; h.inv = 0.3; h.dcd = 1.0; snd("swing", 0, 0.7)
 
 # ================================================================ автоигрок для проверки
 func shot(n: String) -> void: shot_i += 1; get_viewport().get_texture().get_image().save_png("%s/%02d_%s.png" % [shot_dir, shot_i, n])
@@ -826,7 +1053,7 @@ func bot_move(u, dt: float) -> Vector2:
 	if OS.get_environment("KEYTEST") != "" and kt <= 4 and not fighting(): return input_dir()
 	var e = nearest(u, 500.0)
 	if e and fighting():
-		var r: float = C[u.key].r
+		var r: float = u.rng
 		if u.p.distance_to(e.p) > r * 0.8: walk_to(u, e.p, dt)
 		else: attack(u, (e.p - u.p).normalized())
 	elif bot_goal != null and points.has(bot_goal): walk_to(u, near_free(bot_goal.p), dt)
