@@ -48,7 +48,6 @@ var cur := 0
 var end_t := 0.0
 var boss = null
 var tm := 0.0
-var mbg = null   # живой задник меню (menu_bg.gd)
 var die
 var hp_lag := 0.0       # светлый след за убывающим здоровьем
 var hp_who = null
@@ -56,15 +55,35 @@ var xp_shown := 0.0     # полоска опыта догоняет насто�
 var xp_pops: Array = [] # всплывающие "+10 ОП" у полоски
 var ready_t := [0.0, 0.0, 0.0]   # вспышка ячейки, когда навык перезарядился
 var was_cd := [0.0, 0.0, 0.0]
+# дешифровщик: диск шифра Цезаря. Внешнее кольцо - руны культа (по одной на букву), внутреннее - буквы, его крутят.
+# Сдвиг = на сколько повёрнут диск. Верный сдвиг читает надпись, неверный обжигает читающего (main.disc_burn).
+const AB := "АБВГДЕЖЗИЙКЛМНОПРСТУФХЦЧШЩЪЫЬЭЮЯ"
+var dc_on := false
+var dc_plain := ""       # открытый текст ("~" - размытая буква, её не прочесть)
+var dc_key := 0          # верный сдвиг
+var dc_sh := 0           # куда повёрнут диск сейчас
+var dc_lamp := 3         # сколько первых букв подсвечивает фонарь
+var dc_hint := ""
+var dc_cb := Callable()  # cb(прочли: bool)
+var dc_err := 0.0
+var dc_done := 0.0
+var dc_rot := 0.0        # плавный поворот внутреннего кольца
+var dc_burn := ""        # надпись об ожоге
+var dc_hov := false      # мышь над кнопкой "Прочесть"
+var dc_page := 0         # длинная записка: страницы по DC_ROWS строк (W/S или клик по тексту)
+const DC_ROWS := 6
+var rune_bits: Array = []   # узор 3x5 (зеркальный 5x5) для каждой из 32 рун
+var rneed := 0
+var ach_pg := 0
+# записки культа (L): список слева, текст справа. Найденную, но не прочтённую записку можно расшифровать прямо отсюда
+var notes_on := false
+var notes_cur := 0
+var notes_new := 0.0   # счётчик в углу мигает после новой записки
+const NT_ROW := Rect2(22, 44, 156, 30)   # первая строка списка, дальше вниз через 31
+const NT_TXT := Rect2(188, 44, 270, 186)
 var shop := false   # окно торговли аукциона
 var scur := 0
 var smsg := ""
-var sdet := false   # справа открыта карточка товара scur
-var sscroll := 0    # прокрутка списка слева
-var shover := -1
-const CLS_N := {"fighter": "Воин", "paladin": "Паладин", "barbarian": "Варвар", "rogue": "Плут", "mage": "Маг", "cleric": "Жрец", "ranger": "Следопыт", "necro": "Некромант"}
-const FILT := ["fighter", "paladin", "barbarian", "rogue", "mage", "cleric", "ranger", "necro"]   # по одному цвету на класс
-const DIM := Color("958aa6")
 const INK := Color("0d0912")
 const PAPER := Color("ddd3b8")
 const GOLD := Color("efc659")
@@ -72,21 +91,9 @@ const GOLD := Color("efc659")
 func _ready() -> void:
 	set_anchors_preset(Control.PRESET_FULL_RECT); mouse_filter = MOUSE_FILTER_IGNORE; die = D20.new()
 	font = load("res://assets/pixel.ttf"); font.antialiasing = TextServer.FONT_ANTIALIASING_NONE; font.hinting = TextServer.HINTING_NONE; font.subpixel_positioning = TextServer.SUBPIXEL_POSITIONING_DISABLED
-func active() -> bool: return paused or talking or note_t != "" or ropts.size() > 0 or rolls.size() > 0 or fading or shop
-func shop_open(i: int, msg: String) -> void:
-	shop = true; sdet = false; smsg = msg; sscroll = 0; var l := slist(); scur = l[0] if l.size() > 0 else i; main.snd("blip")
-func sfilt() -> String:   # сохранённый цвет героя; по умолчанию - класс ведущего героя
-	var f := str(main.flags.get("shop_cls", ""))
-	if not FILT.has(f): f = str(main.heroes[main.lead].key) if main.heroes.size() else "fighter"
-	return f if FILT.has(f) else "fighter"
-func icol(it: Dictionary) -> Color: return main.C[it.cls].c if it.get("cls", "") != "" else Color("c9a46a")   # цвет героя, которому подходит товар
-func slist() -> Array:   # индексы товаров под выбранный цвет героя: сначала вещи героя, ниже - общие товары (без класса)
-	var f := sfilt(); var r := []; var m := []
-	for i in main.SHOP.size():
-		var c: String = main.SHOP[i].get("cls", "")
-		if c == f: r.append(i)
-		elif c == "": m.append(i)
-	return r + m
+	_rune_init()
+func active() -> bool: return paused or talking or note_t != "" or ropts.size() > 0 or rolls.size() > 0 or fading or shop or dc_on or notes_on
+func shop_open(i: int, msg: String) -> void: shop = true; scur = i; smsg = msg; main.snd("blip")
 func say(l: Array, c := Callable()) -> void:
 	if l.is_empty():
 		if c.is_valid(): c.call()
@@ -106,7 +113,45 @@ func next() -> void:
 func cancel() -> void: talking = false; rolls = []; ropts = []; note_t = ""; still = ""   # сцена сменилась: старый разговор и бросок не должны сработать
 func note(s: String) -> void: note_t = s
 func choose(t: String, o: Array, c: Callable) -> void: otitle = t; ropts = o; ocb = c; ocur = 0
-func roll(t: String, dc: int, r: Array, c: Callable) -> void: rtitle = t; rdc = dc; rolls = r; rt = 0; rcb = c
+func roll(t: String, dc: int, r: Array, c: Callable, need := 0) -> void: rtitle = t; rdc = dc; rolls = r; rt = 0; rcb = c; rneed = need
+func disc(plain: String, key: int, hint: String, lamp: int, c: Callable) -> void:
+	dc_on = true; dc_plain = plain; dc_key = posmod(key, AB.length()); dc_sh = 0; dc_rot = 0.0; dc_lamp = lamp; dc_hint = hint; dc_cb = c; dc_err = 0.0; dc_done = 0.0; dc_burn = ""; dc_page = 0
+	main.snd("door", -10, 1.6)
+func caesar(s: String, k: int) -> String:   # сдвиг каждой буквы по кругу алфавита; пробелы, знаки и "~" не трогаем
+	var o := ""
+	for ch in s:
+		var i := AB.find(ch); o += AB[posmod(i + k, AB.length())] if i >= 0 else ch
+	return o
+func dc_turn(d: int) -> void:
+	if dc_done > 0: return
+	dc_sh = posmod(dc_sh + d, AB.length()); main.snd("dice", -8, 1.4)
+func dc_read() -> void:   # "Прочесть": верный сдвиг или ожог
+	if dc_done > 0: return
+	if dc_sh == dc_key: dc_done = 0.01; main.snd("ok"); flash = 0.35; return
+	dc_err = 0.7; main.snd("fail", -4); dc_burn = main.disc_burn()
+func dc_quit() -> void:
+	if dc_done > 0: return
+	dc_on = false; main.snd("blip", -6); dc_cb.call(false)
+func _rune_init() -> void:   # 32 разных руны: зеркальный узор 5x5 с осью посередине
+	var seen := {}; var salt := 0
+	for i in AB.length():
+		var b := 0
+		while true:
+			b = (str(AB[i]) + "рог" + str(salt)).hash() & 0x7fff; salt += 1
+			var n := 0
+			for k in 15: n += (b >> k) & 1
+			if n >= 6 and n <= 10 and (b & 0x4924) != 0 and not seen.has(b): break   # не пустая, не сплошная, средняя колонка задета
+		seen[b] = true; rune_bits.append(b)
+func rune(ch: String, o: Vector2, cell: float, col: Color) -> void:
+	var i := AB.find(ch)
+	if ch == "~":   # размытая вода: клякса вместо руны
+		draw_rect(Rect2(o + Vector2(0, cell), Vector2(cell * 5, cell * 3)), Color(col, 0.35)); draw_rect(Rect2(o + Vector2(cell, cell * 2), Vector2(cell * 3, cell)), Color(col, 0.6)); return
+	if i < 0: return
+	var b: int = rune_bits[i]
+	for y in 5:
+		for x in 3:
+			if (b >> (y * 3 + x)) & 1:
+				for xx in ([x, 4 - x] if x < 2 else [2]): draw_rect(Rect2(o + Vector2(xx * cell, y * cell), Vector2(cell, cell)), col)
 func pause() -> void: paused = true; mcur = 0; page = "main"; saved_s = ""; main.snd("blip")
 func fade_out(c: Callable) -> void: fading = true; fadecb = c
 func titles(l: Array, c: Callable) -> void: title_l = l; ti_ = 0; tshown = 0; tcb = c; fade = 0.0
@@ -118,9 +163,6 @@ func toast(s: String, t := 2.2) -> void: tst = s; tst_t = t
 func _process(dt: float) -> void:
 	tm += dt
 	if main.state == "menu" and page == "pick": tvs().step(dt)
-	var mv: bool = main.state == "menu" and page != "pick"
-	if mv and mbg == null: mbg = load("res://scripts/menu_bg.gd").new(); add_child(mbg)
-	if mbg != null: mbg.visible = mv; mbg.set_process(mv)
 	if pops.size() > 0 and not paused:
 		pop_t += dt
 		if pop_t > 3.4: pops.pop_front(); pop_t = 0.0
@@ -137,7 +179,12 @@ func _process(dt: float) -> void:
 		fade += dt * 2.2
 		if fade >= 1: fade = 1; fading = false; fadecb.call()
 	else: fade = maxf(0, fade - dt * 1.4)
-	tst_t -= dt; flash = maxf(0, flash - dt * 2.2)
+	tst_t -= dt; flash = maxf(0, flash - dt * 2.2); dc_err = maxf(0, dc_err - dt); notes_new = maxf(0, notes_new - dt)
+	if dc_on:
+		var tgt := float(dc_sh); var d := fposmod(tgt - dc_rot + 16.0, 32.0) - 16.0; dc_rot = fposmod(dc_rot + d * minf(1.0, dt * 14.0), 32.0)   # кольцо доворачивается плавно, коротким путём
+		if dc_done > 0:
+			dc_done += dt
+			if dc_done > 1.8: dc_on = false; dc_done = 0.0; dc_cb.call(true)
 	if title_l.size() > 0: tshown += dt * 30
 	if main.state == "end" and end_t > 0: end_t += dt
 	queue_redraw()
@@ -151,7 +198,12 @@ func bot_next() -> void:
 	if fading: return
 	if note_t != "": note_t = ""
 	elif ropts.size() > 0:
-		main.shot("choice"); var seen: bool = bseen.has(otitle); bseen[otitle] = true; pick_opt(0 if seen else mini(1, ropts.size() - 1))
+		main.shot("choice"); var seen: bool = bseen.has(otitle) or OS.get_environment("BOT_FIRST") != ""; bseen[otitle] = true; pick_opt(0 if seen else mini(1, ropts.size() - 1))
+	elif dc_on:
+		if OS.get_environment("BOT_DISCFAIL") != "" and dc_burn == "" and dc_done <= 0: main.shot("disc_start"); dc_read(); main.shot("disc_burn"); return   # тест: сначала неверный сдвиг
+		if dc_done <= 0 and dc_sh != dc_key: dc_turn(1 if posmod(dc_key - dc_sh, 32) < 16 else -1)
+		elif dc_done <= 0: main.shot("disc"); dc_read()
+	elif shop and not talking: main.shot("shop"); shop = false   # бот не торгуется
 	elif rolls.size() > 0:
 		if rt > 2: main.shot("roll")
 		if rt > 2.2: close_roll()
@@ -170,6 +222,7 @@ func optr(i: int) -> Rect2: return Rect2(90, 150 + i * 26, 300, 22)
 func handle(ev: InputEvent) -> bool:
 	var ok: bool = (ev is InputEventKey and ev.pressed and not ev.echo and ev.physical_keycode in [KEY_E, KEY_SPACE, KEY_ENTER]) or (ev is InputEventMouseButton and ev.pressed and ev.button_index == MOUSE_BUTTON_LEFT)
 	var mp := get_local_mouse_position()
+	if notes_on and not dc_on and ev is InputEventKey and ev.pressed and not ev.echo and ev.physical_keycode == KEY_ESCAPE: notes_close(); return true
 	if main.state == "play" and not paused and ev is InputEventKey and ev.pressed and not ev.echo and ev.physical_keycode == KEY_ESCAPE:
 		if not fading: pause()
 		return true
@@ -181,7 +234,9 @@ func handle(ev: InputEvent) -> bool:
 	if main.state == "menu" and page == "pick": tvs().input(ev, mp); return true
 	if main.state == "menu" or paused: _menu_in(ev, mp); return true
 	if main.state == "end":
-		if ok and end_t > 1: get_tree().reload_current_scene()
+		if ok and end_t > 1:
+			if main.end_kind == 1: end_t = 0.0; main.start_ch2()
+			else: get_tree().reload_current_scene()
 		return true
 	if not active(): return false
 	if fading: return true
@@ -202,130 +257,90 @@ func handle(ev: InputEvent) -> bool:
 				if optr(i).has_point(mp): pick_opt(i); break
 	elif rolls.size() > 0:
 		if ok and rt > 1.8: close_roll()
+	elif dc_on:
+		if ev is InputEventKey and ev.pressed:
+			match ev.physical_keycode:
+				KEY_A, KEY_LEFT, KEY_Q: dc_turn(-1)
+				KEY_D, KEY_RIGHT: dc_turn(1)
+				KEY_W, KEY_UP: dc_flip(-1)
+				KEY_S, KEY_DOWN: dc_flip(1)
+				KEY_SPACE, KEY_ENTER, KEY_E:
+					if not ev.echo: dc_read()
+				KEY_X:
+					if not ev.echo: dc_quit()
+		elif ev is InputEventMouseMotion: dc_hov = DC_BTN.has_point(mp)
+		elif ev is InputEventMouseButton and ev.pressed:
+			match ev.button_index:
+				MOUSE_BUTTON_WHEEL_UP: dc_turn(-1)
+				MOUSE_BUTTON_WHEEL_DOWN: dc_turn(1)
+				MOUSE_BUTTON_RIGHT: dc_quit()
+				MOUSE_BUTTON_LEFT:
+					if DC_BTN.has_point(mp): dc_read()
+					elif DC_L.has_point(mp): dc_turn(-1)
+					elif DC_R.has_point(mp): dc_turn(1)
+					elif DC_TXT.has_point(mp): dc_flip(1, true)
 	elif shop and not talking: _shop_in(ev, mp)
+	elif notes_on: _notes_in(ev, mp)
 	elif ad() > 0 and ((ev is InputEventKey and ev.pressed and not ev.echo and ev.physical_keycode == KEY_X) or (ev is InputEventMouseButton and ev.pressed and ev.button_index == MOUSE_BUTTON_RIGHT)): ad_skip()
 	elif ok: next()
 	return true
-const SL := Rect2(20, 34, 184, 186)     # список товаров
-const ROW := 26
-const SW0 := Vector2(24, 240)           # первый квадратик цвета героя
-const BTN := Rect2(220, 236, 230, 16)   # кнопка «Торговаться» во всю ширину карточки
-func srow(k: int) -> Rect2: return Rect2(SL.position.x, SL.position.y + (k - sscroll) * ROW, SL.size.x, ROW - 2)
-func sswatch(k: int) -> Rect2: return Rect2(SW0 + Vector2(k * 23, 0), Vector2(19, 14))
-func fit(s: String, w: float, sz := 8) -> String:   # обрезает строку под ширину с многоточием
-	if font.get_string_size(s, HORIZONTAL_ALIGNMENT_LEFT, -1, sz).x <= w: return s
-	while s.length() > 1 and font.get_string_size(s + "...", HORIZONTAL_ALIGNMENT_LEFT, -1, sz).x > w: s = s.substr(0, s.length() - 1)
-	return s.strip_edges() + "..."
-func _sel(i: int) -> void:
-	scur = i; sdet = true; var l := slist(); var k := l.find(i); var vis := int(SL.size.y / ROW)
-	if k < sscroll: sscroll = k
-	elif k >= sscroll + vis: sscroll = k - vis + 1
-	main.snd("blip", -6)
-func _set_filt(f: String) -> void:   # цвет героя запоминается в сохранении
-	main.flags.shop_cls = f; sscroll = 0; sdet = false; var l := slist()
-	if l.size() > 0: scur = l[0]
-	main.save_game(); main.snd("blip", -4)
-func _shop_close() -> void:   # ESC/ПКМ/X: сначала закрывается карточка, потом окно
-	if sdet: sdet = false
-	else: shop = false
-	main.snd("blip")
+func scard(i: int) -> Rect2:   # сетка по 5 в ряд, последний ряд - зелья
+	var row := i / 5; var col := i % 5; var cnt: int = mini(5, main.SHOP.size() - row * 5); var w := 80 if cnt == 5 else 104   # неполный ряд шире
+	return Rect2(240 - cnt * (w + 4) / 2 + 2 + col * (w + 4), 33 + row * 66, w, 63)
 func _shop_in(ev: InputEvent, mp: Vector2) -> void:
-	var l := slist(); var k := l.find(scur); var fi := FILT.find(sfilt())
+	var n: int = main.SHOP.size()
 	if ev is InputEventKey and ev.pressed and not ev.echo:
 		match ev.physical_keycode:
-			KEY_W, KEY_UP:
-				if l.size() > 0: _sel(l[maxi(0, k - 1)])
-			KEY_S, KEY_DOWN:
-				if l.size() > 0: _sel(l[mini(l.size() - 1, k + 1)])
-			KEY_A, KEY_LEFT: _set_filt(FILT[posmod(fi - 1, FILT.size())])
-			KEY_D, KEY_RIGHT: _set_filt(FILT[posmod(fi + 1, FILT.size())])
-			KEY_E, KEY_ENTER, KEY_SPACE:
-				if sdet: main.shop_try(scur)
-				elif l.size() > 0: _sel(l[maxi(0, k)])
-			KEY_ESCAPE, KEY_X: _shop_close()
+			KEY_A, KEY_LEFT: scur = posmod(scur - 1, n); main.snd("blip", -6)
+			KEY_D, KEY_RIGHT: scur = posmod(scur + 1, n); main.snd("blip", -6)
+			KEY_W, KEY_UP: scur = scur - 5 if scur >= 5 else scur; main.snd("blip", -6)
+			KEY_S, KEY_DOWN: scur = mini(scur + 5, n - 1) if scur + 5 < n or scur / 5 < (n - 1) / 5 else scur; main.snd("blip", -6)
+			KEY_1, KEY_2, KEY_3, KEY_4, KEY_5, KEY_6, KEY_7, KEY_8, KEY_9: scur = mini(ev.physical_keycode - KEY_1, n - 1); main.snd("blip", -6)
+			KEY_E, KEY_ENTER, KEY_SPACE: main.shop_try(scur)
+			KEY_X: shop = false; main.snd("blip")
 	elif ev is InputEventMouseMotion:
-		shover = -1
-		for j in l.size():
-			if srow(j).has_point(mp) and SL.has_point(mp): shover = l[j]
-	elif ev is InputEventMouseButton and ev.pressed:
-		if ev.button_index == MOUSE_BUTTON_WHEEL_UP: sscroll = maxi(0, sscroll - 1)
-		elif ev.button_index == MOUSE_BUTTON_WHEEL_DOWN: sscroll = clampi(sscroll + 1, 0, maxi(0, l.size() - int(SL.size.y / ROW)))
-		elif ev.button_index == MOUSE_BUTTON_RIGHT: _shop_close()
-		elif ev.button_index == MOUSE_BUTTON_LEFT:
-			for j in l.size():
-				if SL.has_point(mp) and srow(j).has_point(mp): _sel(l[j]); return
-			for j in FILT.size():
-				if sswatch(j).grow(1).has_point(mp): _set_filt(FILT[j]); return
-			if sdet and BTN.has_point(mp): main.shop_try(scur)
-func _frame(r: Rect2, c: Color, w := 1) -> void:
-	for q in w: draw_rect(r.grow(q), c, false, 1.0)
+		for i in n:
+			if scard(i).has_point(mp): scur = i
+	elif ev is InputEventMouseButton and ev.pressed and ev.button_index == MOUSE_BUTTON_LEFT:
+		for i in n:
+			if scard(i).has_point(mp):
+				if scur == i: main.shop_try(i)
+				else: scur = i; main.snd("blip", -6)
+	elif ev is InputEventMouseButton and ev.pressed and ev.button_index == MOUSE_BUTTON_RIGHT: shop = false; main.snd("blip")
 func _shop() -> void:
-	draw_rect(Rect2(0, 0, 480, 270), Color(0.02, 0.01, 0.05, 0.6)); var r := Rect2(12, 6, 456, 258); draw_rect(r.grow(2), INK); panel(r, Color("1a1420f6"), GOLD)
-	txt(Vector2(22, 26), "АУКЦИОН ХИТРОВАНА", GOLD, 16)
-	draw_rect(Rect2(372, 15, 7, 7), INK); draw_rect(Rect2(373, 16, 5, 5), GOLD); txt(Vector2(382, 22), "%d монет" % main.coins(), Color("fff0b4"))
-	# ---- список слева: маленькая иконка в рамке цвета героя, название, коротко о товаре, цена
-	var l := slist(); var vis := int(SL.size.y / ROW); panel(SL.grow(2), Color("120e18f0"), Color("3a2f42"))
-	for j in range(sscroll, mini(l.size(), sscroll + vis)):
-		var i: int = l[j]; var it: Dictionary = main.SHOP[i]; var rr := srow(j); var on := i == scur and sdet; var c := icol(it); var sold: bool = main.sold(i)
-		if on: draw_rect(rr, Color("2c2032"))
-		elif i == shover: draw_rect(rr, Color("221a28"))
-		draw_rect(Rect2(rr.position + Vector2(1, 1), Vector2(24, 22)), Color("0b0810")); _frame(Rect2(rr.position + Vector2(1, 1), Vector2(24, 22)), c)
-		draw_texture_rect(main.tex("it_" + it.id), Rect2(rr.position + Vector2(1, 0), Vector2(24, 24)), false, Color(0.5, 0.5, 0.55) if sold else Color.WHITE)
-		draw_rect(Rect2(rr.position.x + rr.size.x - 3, rr.position.y + 2, 2, ROW - 6), c)
-		txt(rr.position + Vector2(30, 10), fit(it.n, 112), Color("fff0b4") if on else PAPER, 8, HORIZONTAL_ALIGNMENT_LEFT, 112)
-		txt(rr.position + Vector2(30, 20), fit(str(it.get("st", "расходник, карман Z/C" if it.get("use", false) else "без особых свойств")), 148), DIM, 8, HORIZONTAL_ALIGNMENT_LEFT, 148)
-		var pr: int = main.price(i)
-		if sold: txt(rr.position + Vector2(0, 10), "ваше", Color("45e06a"), 8, HORIZONTAL_ALIGNMENT_RIGHT, rr.size.x - 6)
-		else: txt(rr.position + Vector2(0, 10), str(pr), Color("ff7044") if pr != int(it.p) else GOLD, 8, HORIZONTAL_ALIGNMENT_RIGHT, rr.size.x - 6)
-	if l.size() > vis:   # полоса прокрутки
-		var h := SL.size.y * vis / l.size(); draw_rect(Rect2(SL.end.x + 3, SL.position.y + SL.size.y * sscroll / l.size(), 2, h), Color("6a5a7a"))
-	# ---- выбор цвета героя (снизу слева), сохраняется
-	var f := sfilt(); txt(Vector2(24, 234), "Цвет героя: " + CLS_N[f], DIM)
-	for j in FILT.size():
-		var q := sswatch(j); var k: String = FILT[j]
-		draw_rect(q.grow(1), INK); draw_rect(q, main.C[k].c)
-		if k == f: _frame(q.grow(2), Color.WHITE)
-	# ---- карточка товара справа
-	var R := Rect2(212, 36, 246, 222); panel(R, Color("120e18f0"), Color("3a2f42"))
-	if not sdet:
-		txt(Vector2(R.position.x, 120), "Выберите товар слева", DIM, 8, HORIZONTAL_ALIGNMENT_CENTER, R.size.x)
-		txt(Vector2(R.position.x, 136), "WS - товар · AD - цвет героя · X - уйти", DIM, 8, HORIZONTAL_ALIGNMENT_CENTER, R.size.x)
-	else:
-		var it: Dictionary = main.SHOP[scur]; var c := icol(it); var ic := Rect2(R.position + Vector2(8, 8), Vector2(100, 100))
-		var big: String = "itb_" + it.id if ResourceLoader.exists("res://assets/itb_%s.png" % it.id) else "it_" + it.id
-		draw_rect(ic, Color("0b0810")); _frame(ic, c, 3); draw_texture_rect(main.tex(big), Rect2(ic.position + Vector2(2, 2), Vector2(96, 96)), false)
-		var x := ic.end.x + 8; var w := R.end.x - x - 6
-		var tsz := 16   # название крупно; если слово не влезает в строку или строк больше двух - мельче
-		for wd in it.n.split(" "):
-			if font.get_string_size(wd, HORIZONTAL_ALIGNMENT_LEFT, -1, 16).x > w: tsz = 8
-		if font.get_string_size(it.n, HORIZONTAL_ALIGNMENT_LEFT, -1, 16).x > w * 1.8: tsz = 8
-		draw_multiline_string(font, Vector2(x, R.position.y + (18 if tsz == 16 else 12)), it.n, HORIZONTAL_ALIGNMENT_LEFT, w, tsz, 2 if tsz == 16 else 4, GOLD)
-		txt(Vector2(x, R.position.y + 56), ("Для: " + CLS_N[it.cls]) if it.get("cls", "") != "" else ("Зелье" if it.get("use", false) else "Разное"), c)
-		var pr: int = main.price(scur)
-		if main.sold(scur): txt(Vector2(x, R.position.y + 72), "Куплено", Color("45e06a"))
-		elif pr != int(it.p): txt(Vector2(x, R.position.y + 72), "Цена: %d (было %d)" % [pr, it.p], Color("ff7044"))
-		else: txt(Vector2(x, R.position.y + 72), "Цена: %d монет" % pr, GOLD)
-		txt(Vector2(x, R.position.y + 88), "Торг: к20+%d против к20+5" % main.haggle_mod(), DIM)
-		var y := ic.end.y + 14; var stats: Array = it.get("stats", [])
-		txt(Vector2(R.position.x + 8, y), "ХАРАКТЕРИСТИКИ", GOLD); y += 11
-		if stats.is_empty(): txt(Vector2(R.position.x + 8, y), "Расходник: карман Z/C" if it.get("use", false) else "Без боевых свойств", DIM); y += 10
-		for q in stats:
-			txt(Vector2(R.position.x + 8, y), "· " + str(q[0]), PAPER); txt(Vector2(R.position.x + 8, y), str(q[1]), Color("8fdcff"), 8, HORIZONTAL_ALIGNMENT_RIGHT, R.size.x - 16); y += 10
-		y += 4; txt(Vector2(R.position.x + 8, y), "ЧТО ДЕЛАЕТ", GOLD); y += 4
-		draw_multiline_string(font, Vector2(R.position.x + 8, y + 7), it.d, HORIZONTAL_ALIGNMENT_LEFT, R.size.x - 16, 8, 3, Color("c9bfd8"))
-		if not main.sold(scur):
-			var hb := BTN.has_point(get_local_mouse_position()); panel(BTN, Color("3a2a1a") if hb else Color("261c14"), GOLD)
-			txt(BTN.position + Vector2(0, 11), "E - ТОРГОВАТЬСЯ", Color("fff0b4"), 8, HORIZONTAL_ALIGNMENT_CENTER, BTN.size.x)
-	txt(Vector2(212, 31), "Хитрован: «" + smsg + "»", PAPER, 8, HORIZONTAL_ALIGNMENT_LEFT, 246)
+	draw_rect(Rect2(0, 0, 480, 270), Color(0.02, 0.01, 0.05, 0.6)); var r := Rect2(22, 6, 436, 260); draw_rect(r.grow(2), INK); panel(r, Color("1a1420f6"), GOLD)
+	for k in 26: draw_rect(Rect2(r.position + Vector2(8 + (k * 67) % 410, 6 + (k * 41) % 228), Vector2(3 + k % 3 * 2, 1)), Color("241c2a"))
+	txt(Vector2(0, 28), "АУКЦИОН ХИТРОВАНА", GOLD, 16, HORIZONTAL_ALIGNMENT_CENTER, 480)
+	draw_rect(Rect2(378, 18, 7, 7), INK); draw_rect(Rect2(379, 19, 5, 5), GOLD); draw_rect(Rect2(380, 20, 2, 2), Color("fff0a8"))
+	txt(Vector2(388, 25), "%d монет" % main.coins(), Color("fff0b4"))
+	for i in main.SHOP.size():
+		var it: Dictionary = main.SHOP[i]; var c := scard(i); var on: bool = i == scur; var sold: bool = main.sold(i)
+		panel(c, Color("2c2032f4") if on else Color("16121ef4"), GOLD if on else Color("54452f"))
+		if on: draw_rect(c.grow(1), Color("ffe274"), false, 1.0)
+		var ip := c.position + Vector2(c.size.x / 2 - 18, -1 - (2 if on and int(tm * 3) % 2 else 0)); draw_rect(Rect2(c.position + Vector2(c.size.x / 2 - 14, 31), Vector2(28, 3)), Color(0, 0, 0, 0.35))
+		draw_texture_rect(main.tex("it_" + it.id), Rect2(ip, Vector2(36, 36)), false, Color(0.55, 0.55, 0.6) if sold else Color.WHITE)
+		draw_multiline_string(font, c.position + Vector2(3, 41), it.n, HORIZONTAL_ALIGNMENT_CENTER, c.size.x - 6, 8, 2, Color("fff0b4") if on else PAPER)
+		var pr: int = main.price(i); var base: int = it.p
+		if sold: txt(c.position + Vector2(0, 60), "ПРОДАНО", Color("45e06a"), 8, HORIZONTAL_ALIGNMENT_CENTER, c.size.x)
+		elif pr != base:
+			txt(c.position + Vector2(10, 60), str(base), Color("958aa6")); draw_line(c.position + Vector2(9, 56), c.position + Vector2(24, 56), Color("c8403a"))
+			txt(c.position + Vector2(30, 60), "→ %d" % pr, Color("ff7044"))
+		else: txt(c.position + Vector2(0, 60), "%d монет" % pr, GOLD, 8, HORIZONTAL_ALIGNMENT_CENTER, c.size.x)
+	var cur_it: Dictionary = main.SHOP[scur]
+	txt(Vector2(34, 238), cur_it.d, Color("c9bfd8"), 8, HORIZONTAL_ALIGNMENT_LEFT, 412)
+	txt(Vector2(34, 250), "Хитрован:", GOLD); txt(Vector2(92, 250), "«" + smsg + "»", PAPER, 8, HORIZONTAL_ALIGNMENT_LEFT, 354)
+	txt(Vector2(0, 262), "WASD - выбор · E - торг: к20 + %d (убеждение) против к20 + 5 · X - уйти" % main.haggle_mod(), GOLD, 8, HORIZONTAL_ALIGNMENT_CENTER, 480)
 func items() -> Array:
 	if page == "set": return [["ГРОМКОСТЬ: %d" % main.cfg.vol, "vol"], ["ПОЛНЫЙ ЭКРАН: " + ("ДА" if main.cfg.full else "НЕТ"), "full"], ["НАЗАД", "back"]]
-	if page in ["how", "ach"]: return [["НАЗАД", "back"]]
+	if page == "how": return [["НАЗАД", "back"]]
+	if page == "ach": return [[["ГЛАВА 2  >", "ЗАПИСКИ  >", "ГЛАВА 1  >"][ach_pg], "pg"], ["НАЗАД", "back"]]
 	if page == "exit": return [["В ГЛАВНОЕ МЕНЮ", "menu"], ["ИЗ ИГРЫ", "exit"], ["НАЗАД", "back"]]
 	if paused: return [["ПРОДОЛЖИТЬ", "resume"], ["СОХРАНИТЬ", "save"], ["НАСТРОЙКИ", "set"], ["ДОСТИЖЕНИЯ", "ach"], ["КАК ИГРАТЬ", "how"], ["ВЫХОД", "leave"]]
 	return [["НАЧАТЬ ИГРУ", "new"], ["ПРОДОЛЖИТЬ ИГРУ", "cont"], ["НАСТРОЙКИ", "set"], ["ВЫХОД", "exit"]]
 func btn(i: int) -> Rect2:
 	if not paused: return Rect2(26, 100 + i * 36, 208, 26)
-	if page in ["how", "ach"]: return Rect2(136, 237, 208, 26)
+	if page == "how": return Rect2(136, 237, 208, 26)
+	if page == "ach": return Rect2(28 + i * 216, 237, 208, 26)
 	return Rect2(136, (52 if page == "main" else 86) + i * (33 if page == "main" else 38), 208, 26)
 func to_main() -> void:
 	mcur = maxi(0, ["", "", "set", "ach", "how", "exit"].find(page)) if paused else 0
@@ -361,7 +376,8 @@ func _menu_in(ev: InputEvent, mp: Vector2) -> void:
 		"vol": main.cfg.vol = (int(main.cfg.vol) + 1) % 11; main.apply_cfg()
 		"full": main.cfg.full = not main.cfg.full; main.apply_cfg()
 		"back": to_main()
-		"ach", "how": page = it[go][1]; mcur = 0
+		"ach", "how": page = it[go][1]; mcur = 0; ach_pg = 0
+		"pg": ach_pg = (ach_pg + 1) % 3
 		"leave": page = "exit"; mcur = 0
 		"save": saved_s = main.save_manual()
 		"resume": paused = false
@@ -417,17 +433,20 @@ func _scene() -> void:
 	if still != "": draw_rect(Rect2(Vector2.ZERO, S), Color(0.02, 0.015, 0.04)); draw_texture(main.tex(still), Vector2(0, -30))
 	else: _hud()
 	if shop: _shop()
+	if notes_on and not dc_on: _notes()
+	if dc_on: _decoder()
 	if ropts.size() > 0:
 		draw_rect(Rect2(Vector2.ZERO, S), Color(0, 0, 0, 0.45)); txt(Vector2(0, 138), otitle, GOLD, 8, HORIZONTAL_ALIGNMENT_CENTER, 480)
 		for i in ropts.size():
 			var r := optr(i); var hov: bool = i == ocur; panel(r, Color("2a2036f4") if hov else Color("16121ef4"), GOLD if hov else Color("54452f")); txt(r.position + Vector2(12, 14), ropts[i])
 	if talking and not fading: _dialog()
 	if note_t != "":
-		draw_rect(Rect2(Vector2.ZERO, S), Color(0, 0, 0, 0.6)); var r := Rect2(110, 34, 260, 196); draw_rect(r.grow(2), INK); draw_rect(r, Color("c9b68a")); draw_rect(r.grow(-4), Color("8d7547"), false, 1.0)
-		for k in 9: draw_rect(Rect2(r.position + Vector2((k * 71) % 240, (k * 47) % 180), Vector2(6 + k % 4 * 3, 3)), Color("b39c6c"))
+		draw_rect(Rect2(Vector2.ZERO, S), Color(0, 0, 0, 0.6)); var r := Rect2(110, 34, 260, 196); paper(r, note_t.hash())
 		draw_multiline_string(font, r.position + Vector2(16, 24), note_t, HORIZONTAL_ALIGNMENT_LEFT, 228, 8, -1, Color("2c1818"))
 	if rolls.size() > 0: _rolls()
-	if tst_t > 0 and not talking and note_t == "" and rolls.is_empty(): txt(Vector2(0, 100), tst, Color(1, 0.85, 0.29, minf(1, tst_t * 2)), 16, HORIZONTAL_ALIGNMENT_CENTER, 480)
+	if tst_t > 0 and not talking and note_t == "" and rolls.is_empty() and not notes_on and not dc_on:
+		var tl := tst.split("\n")   # уведомление может быть в несколько строк
+		for i in tl.size(): txt(Vector2(0, 100 - (tl.size() - 1) * 7 + i * 14), tl[i], Color(1, 0.85, 0.29, minf(1, tst_t * 2)), 16, HORIZONTAL_ALIGNMENT_CENTER, 480)
 	if flash > 0: draw_rect(Rect2(Vector2.ZERO, S), Color(1, 0.95, 0.85, flash))
 	if paused: _pause()
 	if fade > 0: draw_rect(Rect2(Vector2.ZERO, S), Color(0.01, 0.005, 0.03, fade))
@@ -440,9 +459,133 @@ func _hud() -> void:
 	var p = main.cur_point()
 	if p != null and not main.fighting():
 		var t := str(p.t); var w := font.get_string_size(t, 0, -1, 8).x + 16; panel(Rect2(240 - w / 2, 204, w, 20)); txt(Vector2(0, 217), t, GOLD, 8, HORIZONTAL_ALIGNMENT_CENTER, 480)
-	var ow := font.get_string_size(objective, 0, -1, 8).x + 12
-	if objective != "": draw_rect(Rect2(265 - ow / 2, 252, ow, 14), Color(0.04, 0.03, 0.07, 0.62))
-	if objective != "": txt(Vector2(140, 262), objective, Color("eadfc8"), 8, HORIZONTAL_ALIGNMENT_CENTER, 250)
+	_objective()
+	_notes_badge()
+func _objective() -> void:   # задание внизу: слева от него кнопки навыков (до x 76), справа край экрана
+	if objective == "": return
+	const L := 80.0; const R := 476.0; var cx := (L + R) / 2
+	var ls := wrap_lines(objective, R - L - 14)
+	var w := 0.0
+	for l in ls: w = maxf(w, font.get_string_size(l, 0, -1, 8).x)
+	var h := 4.0 + ls.size() * 10; var top := 266.0 - h
+	draw_rect(Rect2(roundf(cx - w / 2 - 6), top, roundf(w + 12), h), Color(0.04, 0.03, 0.07, 0.62))
+	for i in ls.size(): txt(Vector2(L, top + 10 + i * 10), ls[i], Color("eadfc8"), 8, HORIZONTAL_ALIGNMENT_CENTER, R - L)
+func wrap_lines(t: String, maxw: float) -> Array:   # перенос по словам под ширину
+	var out := []; var cur := ""
+	for wd in t.split(" "):
+		var nx := wd if cur == "" else cur + " " + wd
+		if cur != "" and font.get_string_size(nx, 0, -1, 8).x > maxw: out.append(cur); cur = wd
+		else: cur = nx
+	if cur != "": out.append(cur)
+	return out
+# ---------------- записки культа: значок со счётчиком в углу и окно по R
+func _notes_badge() -> void:
+	var n: int = main.notes_found()
+	if n == 0: return
+	var s := "%d / %d" % [main.notes_read(), Story.NOTES.size()]; var w := font.get_string_size(s, 0, -1, 8).x
+	var r := Rect2(476 - w - 34, 4, w + 34, 16); var hot := notes_new > 0 and int(tm * 6) % 2 == 0
+	draw_rect(r, Color(0.04, 0.03, 0.07, 0.62)); draw_rect(r, GOLD if hot else Color("54452f"), false, 1.0)
+	_scroll(r.position + Vector2(5, 3), hot)
+	txt(r.position + Vector2(19, 12), s, GOLD if hot else PAPER)
+	txt(Vector2(r.position.x - 14, r.position.y + 12), "L", Color("958aa6"))
+func _scroll(p: Vector2, hot: bool) -> void:   # свиток 10x10
+	var c := Color("ffe9a8") if hot else Color("c9b68a"); var d := Color("8d7547")
+	draw_rect(Rect2(p + Vector2(1, 1), Vector2(8, 8)), c); draw_rect(Rect2(p, Vector2(10, 2)), d); draw_rect(Rect2(p + Vector2(0, 8), Vector2(10, 2)), d)
+	for k in 3: draw_rect(Rect2(p + Vector2(3, 3 + k * 2), Vector2(4 - k % 2, 1)), Color("7a1c24"))
+func notes_open() -> void:
+	notes_on = true; notes_new = 0.0; main.snd("door", -10, 1.8)
+	for i in Story.NOTES.size():   # сразу на последнюю найденную
+		if main.flags.has(Story.NOTES[i][0]) or main.flags.has(Story.NOTES[i][1]): notes_cur = i
+func notes_close() -> void: notes_on = false; main.snd("blip", -6)
+func note_state(i: int) -> int:   # 0 не найдена, 1 найдена (шифр), 2 прочтена
+	var n = Story.NOTES[i]
+	if main.flags.has(n[1]): return 2
+	return 1 if main.flags.has(n[0]) else 0
+func nt_row(i: int) -> Rect2: return Rect2(NT_ROW.position + Vector2(0, i * 31), NT_ROW.size)
+func _notes_in(ev: InputEvent, mp: Vector2) -> void:
+	var n := Story.NOTES.size()
+	if ev is InputEventKey and ev.pressed:
+		match ev.physical_keycode:
+			KEY_W, KEY_UP: notes_cur = posmod(notes_cur - 1, n); main.snd("blip", -8)
+			KEY_S, KEY_DOWN: notes_cur = posmod(notes_cur + 1, n); main.snd("blip", -8)
+			KEY_E, KEY_ENTER, KEY_SPACE:
+				if not ev.echo: notes_decode()
+			KEY_L, KEY_X:
+				if not ev.echo: notes_close()
+	elif ev is InputEventMouseButton and ev.pressed:
+		match ev.button_index:
+			MOUSE_BUTTON_WHEEL_UP: notes_cur = posmod(notes_cur - 1, n)
+			MOUSE_BUTTON_WHEEL_DOWN: notes_cur = posmod(notes_cur + 1, n)
+			MOUSE_BUTTON_RIGHT: notes_close()
+			MOUSE_BUTTON_LEFT:
+				for i in n:
+					if nt_row(i).has_point(mp): notes_cur = i; main.snd("blip", -8)
+				if NT_TXT.has_point(mp): notes_decode()
+func notes_decode() -> void:
+	if note_state(notes_cur) != 1: return
+	notes_on = false; main.note_decode(notes_cur)
+func note_cipher(i: int) -> String:   # шифровка записки, как её видно без дешифровщика
+	match i:
+		1: return caesar(Story.GRIM_PLAIN, Story.GRIM_KEY)
+		2: return caesar(Story.NOTE3_PLAIN, Story.NOTE3_KEY)
+	return ""
+func _notes() -> void:
+	draw_rect(Rect2(0, 0, 480, 270), Color(0.02, 0.01, 0.05, 0.9))
+	txt(Vector2(0, 30), "ЗАПИСКИ  %d / %d" % [main.notes_read(), Story.NOTES.size()], GOLD, 16, HORIZONTAL_ALIGNMENT_CENTER, 480)
+	for i in Story.NOTES.size():
+		var r := nt_row(i); var st := note_state(i); var on := i == notes_cur
+		panel(r, Color("2a2036f4") if on else Color("16121ef4"), GOLD if on else Color("54452f"))
+		_scroll(r.position + Vector2(6, 10), on and st > 0)
+		txt(r.position + Vector2(22, 13), Story.NOTES[i][2] if st > 0 else "? ? ?", (GOLD if on else PAPER) if st > 0 else Color("615c70"))
+		txt(r.position + Vector2(22, 24), ["не найдена", "зашифрована", "прочтена"][st], [Color("4a4458"), Color("ff8a6a"), Color("9be07a")][st])
+	var r := NT_TXT; var st := note_state(notes_cur)
+	if st == 2:
+		paper(r, notes_cur * 7919 + 13)
+		draw_multiline_string(font, r.position + Vector2(12, 18), Story.NOTES[notes_cur][3], HORIZONTAL_ALIGNMENT_LEFT, r.size.x - 24, 8, -1, Color("2c1818"))
+	elif st == 1:
+		panel(r, Color("140e18f4")); var y := r.position.y + 12
+		for ln in note_cipher(notes_cur).split("\n"):
+			var x := r.position.x + 12
+			for ch in ln: rune(ch, Vector2(x, y), 1, Color("ff6a4a")); x += 8
+			y += 14
+		var ok_: bool = main.flags.has("decoder")
+		txt(Vector2(r.position.x, r.end.y - 10), "E / ЛКМ: ДЕШИФРОВЩИК" if ok_ else "Без дешифровщика не прочесть", GOLD if ok_ else Color("ff8a6a"), 8, HORIZONTAL_ALIGNMENT_CENTER, r.size.x)
+	else:
+		panel(r, Color("100c14f4")); txt(Vector2(r.position.x, r.get_center().y), "Эта записка ещё не найдена", Color("615c70"), 8, HORIZONTAL_ALIGNMENT_CENTER, r.size.x)
+	txt(Vector2(0, 262), "W / S: выбрать     E: расшифровать     L / X: закрыть", Color("958aa6"), 8, HORIZONTAL_ALIGNMENT_CENTER, 480)
+# ---------------- потрёпанная бумага записки: рваные края с надрывами, оторванный угол, пятна, сгиб, дырочки.
+# sd - зерно: у каждой записки свои надрывы, но от кадра к кадру они не дрожат. Надрывы по бокам не глубже полей текста
+func paper(r: Rect2, sd: int) -> void:
+	var g := RandomNumberGenerator.new(); g.seed = sd
+	var cn := [r.position, Vector2(r.end.x, r.position.y), r.end, Vector2(r.position.x, r.end.y)]
+	var inw := [Vector2(0, 1), Vector2(-1, 0), Vector2(0, -1), Vector2(1, 0)]
+	var corner := g.randi() % 4   # какой угол оторван
+	var pts := PackedVector2Array()
+	for e in 4:
+		var a: Vector2 = cn[e]; var b: Vector2 = cn[(e + 1) % 4]; var L := a.distance_to(b); var n := int(L / 4)
+		var tears := []
+		for k in (2 if e == 2 else 1 + g.randi() % 2):
+			tears.append([g.randf_range(0.15, 0.85) * L, g.randf_range(5, 12), g.randf_range(4, 13 if e == 2 else 8), g.randf_range(-0.4, 0.4)])
+		for i in n:
+			var t := float(i) / n; var d := g.randf_range(0, 1.8)
+			for tr in tears:
+				var x: float = t * L - tr[0]; var w: float = tr[1] * (1.0 + tr[3] * signf(x))
+				if absf(x) < w: d += tr[2] * (1.0 - absf(x) / w)
+			var p: Vector2 = a.lerp(b, t) + inw[e] * d
+			var cc: Vector2 = cn[(corner + 1) % 4]; var into := (r.get_center() - cc).sign(); var cut := 26.0 - (absf(p.x - cc.x) + absf(p.y - cc.y))
+			if cut > 0: p += into * cut * 0.5   # оторванный угол: срез по диагонали, точки не перехлёстываются
+			pts.append(p)
+	draw_colored_polygon(pts, Color("c9b68a"))
+	for k in 6: draw_circle(r.position + Vector2(g.randf_range(20, r.size.x - 20), g.randf_range(20, r.size.y - 20)), g.randf_range(4, 11), Color(0.55, 0.43, 0.25, 0.06))   # пятна
+	for k in 9: draw_rect(Rect2(r.position + Vector2(g.randf_range(6, r.size.x - 18), g.randf_range(6, r.size.y - 8)), Vector2(4 + k % 4 * 3, 2)), Color("b39c6c"))
+	var fy := r.position.y + r.size.y * g.randf_range(0.42, 0.58)   # сгиб пополам
+	draw_line(Vector2(r.position.x + 3, fy), Vector2(r.end.x - 3, fy), Color(0.45, 0.35, 0.2, 0.35), 1.0); draw_line(Vector2(r.position.x + 3, fy + 1), Vector2(r.end.x - 3, fy + 1), Color(1, 0.95, 0.8, 0.18), 1.0)
+	for k in 2:   # дырочки, протёртые на сгибе и у края
+		var c := Vector2(r.position.x + g.randf_range(r.size.x * 0.7, r.size.x - 8), fy if k == 0 else r.end.y - g.randf_range(6, 14)); var hp := PackedVector2Array()
+		for j in 7: hp.append(c + Vector2.from_angle(j * TAU / 7) * g.randf_range(1.5, 3.2))
+		draw_colored_polygon(hp, Color(0.05, 0.03, 0.04, 0.85))
+	var ol := pts.duplicate(); ol.append(pts[0])
+	draw_polyline(ol, Color(0.42, 0.31, 0.17, 0.55), 2.0); draw_polyline(ol, Color("5a4426"), 1.0)   # потемневший край
 # ---------------- хотбар: д20 с уровнем, здоровье, навыки
 func hud_seen() -> bool: return main.state == "play" and still == "" and note_t == "" and rolls.is_empty() and ropts.is_empty() and title_l.is_empty() and fade < 0.3 and ad() < 0
 func _hot_step(dt: float) -> void:
@@ -583,7 +726,7 @@ func _dialog() -> void:
 	else: draw_multiline_string(font, Vector2(x, 218), l[1].substr(0, int(shown)), HORIZONTAL_ALIGNMENT_LEFT, w, 8, -1, Color("a89cb4"))
 	if shown >= l[1].length() and int(tm * 3) % 2: draw_rect(Rect2(446, 253, 5, 5), GOLD)
 func _rolls() -> void:
-	draw_rect(Rect2(0, 0, 480, 270), Color(0.02, 0.01, 0.05, 0.75)); txt(Vector2(0, 46), rtitle, GOLD, 16, HORIZONTAL_ALIGNMENT_CENTER, 480); if rdc >= 0: txt(Vector2(0, 64), "Нужно %d или больше" % rdc, PAPER, 8, HORIZONTAL_ALIGNMENT_CENTER, 480)
+	draw_rect(Rect2(0, 0, 480, 270), Color(0.02, 0.01, 0.05, 0.75)); txt(Vector2(0, 46), rtitle, GOLD, 16, HORIZONTAL_ALIGNMENT_CENTER, 480); if rdc >= 0: txt(Vector2(0, 64), ("Нужно %d или больше" % rdc) + (", хотя бы на %d кубах" % rneed if rneed > 0 else ""), PAPER, 8, HORIZONTAL_ALIGNMENT_CENTER, 480)
 	for i in rolls.size():
 		var q = rolls[i]; var c := Vector2(240 + (i - (rolls.size() - 1) * 0.5) * 108, 132); var done: bool = rt > 1.5; var sh := Vector2.ZERO if done else Vector2(randf_range(-3, 3), randf_range(-3, 3)); var v: int = q.d if done else randi_range(1, 20)
 		var col := (Color("45e06a") if q.ok else Color("c8403a")) if done else Color("8657b5"); var pts := PackedVector2Array()
@@ -597,18 +740,105 @@ func _rolls() -> void:
 	if rt > 1.8 and int(tm * 3) % 2: draw_rect(Rect2(237, 236, 6, 6), GOLD)
 func _menu() -> void:
 	if page != "pick":
-		draw_texture(main.tex("mb_title"), Vector2(15, 15)); _buttons()
+		draw_texture(main.tex("menu_bg"), Vector2.ZERO); _buttons()
 		if page == "set": txt(Vector2(26, 94), "НАСТРОЙКИ", GOLD)
 		return
 	tvs().draw()
 func _end() -> void:
-	draw_texture(main.tex("st_road"), Vector2.ZERO, Color(0.5, 0.45, 0.6)); draw_rect(Rect2(0, 0, 480, 270), Color(0, 0, 0, 0.4))
-	txt(Vector2(0, 80), "КОНЕЦ ПЕРВОЙ ГЛАВЫ", GOLD, 24, HORIZONTAL_ALIGNMENT_CENTER, 480); txt(Vector2(0, 106), "Герцог Арион на базе культа Чёрного Рога. Гравано знает дорогу.", PAPER, 8, HORIZONTAL_ALIGNMENT_CENTER, 480)
-	for i in main.heroes.size(): spr(main.heroes[i].key, Vector2(64 + i * 60, 128))
-	spr("gravano", Vector2(64 + main.heroes.size() * 60, 128)); draw_rect(Rect2(0, 0, 480, 270), Color(0, 0, 0, clampf(1 - end_t, 0, 1)))
+	var k: int = main.end_kind
+	if k == 1: draw_texture(main.tex("st_road"), Vector2.ZERO, Color(0.5, 0.45, 0.6))
+	else:   # 2 - зал Бафомета (тизер главы 3), 3 - ночная стоянка в лесу
+		var rm: String = "altar" if k == 2 else "forest"; var f: Dictionary = main.R_[rm]; var q := Vector2(7.6, 7.4) if k == 2 else Vector2(82.0, 54.5)
+		var c := Vector2(f.ox + (q.x - q.y) * main.T * 0.70711, f.oy + (q.x + q.y) * main.T * 0.35355)
+		draw_texture_rect_region(main.tex(rm), Rect2(0, 0, 480, 270), Rect2(c - Vector2(240, 150), Vector2(480, 270)), Color(0.5, 0.45, 0.6) if k == 2 else Color(0.25, 0.22, 0.4))
+	draw_rect(Rect2(0, 0, 480, 270), Color(0, 0, 0, 0.4))
+	var t: String = ["КОНЕЦ ПЕРВОЙ ГЛАВЫ", "КОНЕЦ ВТОРОЙ ГЛАВЫ", "СЕКРЕТНАЯ КОНЦОВКА"][k - 1]
+	var sub: String = ["Герцог Арион на базе культа Чёрного Рога. Гравано знает дорогу.", "Логово пройдено. За дверью ждёт Бафомет: бой - в главе 3.", "Кристалл нежити нашёл себе нового хозяина."][k - 1]
+	txt(Vector2(0, 80), t, GOLD if k != 3 else Color("93d8e4"), 24, HORIZONTAL_ALIGNMENT_CENTER, 480); txt(Vector2(0, 106), sub, PAPER, 8, HORIZONTAL_ALIGNMENT_CENTER, 480)
+	var dn: bool = k == 1
+	var n: int = main.heroes.size() + (1 if dn else 0); var x0 := 240.0 - n * 30.0
+	for i in main.heroes.size(): spr(main.heroes[i].key, Vector2(x0 - 26 + i * 60, 128), Color.WHITE if k != 3 else Color(0.4, 0.45, 0.7))
+	if dn: spr("gravano", Vector2(x0 - 26 + main.heroes.size() * 60, 128))
+	if k == 1 and end_t > 1.2 and int(tm * 2) % 2: txt(Vector2(0, 258), "Нажмите, чтобы начать главу 2", PAPER, 8, HORIZONTAL_ALIGNMENT_CENTER, 480)
+	draw_rect(Rect2(0, 0, 480, 270), Color(0, 0, 0, clampf(1 - end_t, 0, 1)))
 
 # ---------------- пауза
-const HOW := [["WASD", "ходить"], ["E", "говорить, читать, открывать"], ["ЛКМ / J", "атака, можно зажать"], ["ПРОБЕЛ", "рывок"], ["ПКМ / K", "первый навык"], ["Q", "второй навык"], ["TAB", "следующий герой"], ["1 - 4", "выбрать героя"],
+# ---------------- дешифровщик: диск шифра Цезаря
+const DC_TXT := Rect2(236, 40, 236, 166)     # панель с надписью
+const DC_C := Vector2(122, 148)              # центр диска
+const DC_L := Rect2(246, 214, 30, 20)        # кнопки: повернуть влево, прочесть, повернуть вправо
+const DC_BTN := Rect2(282, 214, 124, 20)
+const DC_R := Rect2(412, 214, 30, 20)
+func dc_pages() -> int: return ceili(dc_lines().size() / float(DC_ROWS))
+func dc_flip(d: int, wrap := false) -> void:
+	var n := dc_pages(); if n < 2: return
+	var p := posmod(dc_page + d, n) if wrap else clampi(dc_page + d, 0, n - 1)
+	if p != dc_page: dc_page = p; main.snd("blip", -6, 1.2)
+func dc_lines() -> Array:   # шифровка по строкам, длинные строки переносим по словам
+	var out := []
+	for ln in caesar(dc_plain, dc_key).split("\n"):
+		var cur := ""
+		for w in ln.split(" "):
+			if cur != "" and (cur + " " + w).length() > 26: out.append(cur); cur = w
+			else: cur = w if cur == "" else cur + " " + w
+		out.append(cur)
+	return out
+func _decoder() -> void:
+	draw_rect(Rect2(0, 0, 480, 270), Color(0.02, 0.01, 0.05, 0.9)); txt(Vector2(0, 24), "ДЕШИФРОВКА", GOLD, 16, HORIZONTAL_ALIGNMENT_CENTER, 480)
+	var used := {}
+	for ch in caesar(dc_plain, dc_key): used[ch] = true
+	# диск: шипастое кольцо культа, как печать на скале
+	var C := DC_C; var hot: bool = dc_done > 0
+	for q in 8:
+		var a := q * TAU / 8 - PI / 2; var d := Vector2(cos(a), sin(a)); var nn := Vector2(-d.y, d.x)
+		draw_colored_polygon(PackedVector2Array([C + d * 86 + nn * 7, C + d * 104, C + d * 86 - nn * 7]), Color("5a1a16"))
+	draw_circle(C, 89, INK); draw_circle(C, 87, Color("3a1614")); draw_circle(C, 66, INK); draw_circle(C, 64, Color("1c1220")); draw_circle(C, 46, INK); draw_circle(C, 44, Color("120c16"))
+	draw_arc(C, 87, 0, TAU, 96, Color("c8403a") if hot else Color("7a2a22"), 1.0); draw_arc(C, 66, 0, TAU, 96, Color("54452f"), 1.0)
+	var n := AB.length()
+	for i in n:   # внешнее кольцо: руны на месте. Руны из надписи ярче
+		var a := -PI / 2 + i * TAU / n; var p := C + Vector2(cos(a), sin(a)) * 76
+		var ch := AB[i]; var col := Color("ffd27a") if hot and used.has(ch) else (Color("ff6a4a") if used.has(ch) else Color("6a3a3a"))
+		rune(ch, (p - Vector2(5, 5)).round(), 2, col)
+	for j in n:   # внутреннее кольцо: буквы, крутится
+		var a := -PI / 2 + (j + dc_rot) * TAU / n; var p := C + Vector2(cos(a), sin(a)) * 55
+		var on: bool = used.has(AB[posmod(j + dc_sh, n)])
+		txt((p + Vector2(-3, 3)).round(), AB[j], (GOLD if hot else PAPER) if on else Color("615c70"))
+	draw_colored_polygon(PackedVector2Array([C + Vector2(-5, -108), C + Vector2(5, -108), C + Vector2(0, -98)]), GOLD)   # метка: руна над ней = буква под ней
+	txt(C + Vector2(-40, -6), "СДВИГ", Color("958aa6"), 8, HORIZONTAL_ALIGNMENT_CENTER, 80); txt(C + Vector2(-40, 12), str(dc_sh), GOLD, 16, HORIZONTAL_ALIGNMENT_CENTER, 80)
+	# надпись рунами, под каждой руной её буква: фонарь светит только первым буквам
+	var r := Rect2(236, 40, 236, 166); panel(r, Color("140e18f4") if dc_err <= 0 else Color("3a1418f4"), Color("c8403a") if dc_err > 0 else Color("54452f"))
+	var y := 50.0; var k := 0; var L := dc_lines(); var np := dc_pages()
+	for li_ in L.size():
+		var ln: String = L[li_]
+		if li_ / DC_ROWS != dc_page:   # строки других страниц: только считаем буквы для фонаря
+			for ch in ln: k += int(AB.find(ch) >= 0)
+			continue
+		var x := 246.0
+		for ch in ln:
+			var isl := AB.find(ch) >= 0
+			if isl or ch == "~": rune(ch, Vector2(x, y), 1, Color("ff6a4a") if not hot else Color("ffd27a"))
+			elif ch != " ": txt(Vector2(x, y + 5), ch, Color("958aa6"))
+			if isl:
+				var lit: bool = hot or k < dc_lamp
+				var plain := AB[posmod(AB.find(ch) - dc_sh, n)]
+				txt(Vector2(x - 1, y + 15), plain if lit else "·", GOLD if hot else (Color("fff0b4") if lit else Color("4a4458")))
+				k += 1
+			elif ch == "~":
+				txt(Vector2(x - 1, y + 15), "~", Color("615c70"))
+			x += 8
+		y += 24
+	if np > 1: txt(Vector2(236, 196), "W / S: СТРАНИЦА %d / %d" % [dc_page + 1, np], Color("b8a888"), 8, HORIZONTAL_ALIGNMENT_CENTER, 236)
+	if dc_err > 0: txt(Vector2(236, 200 + (10 if np > 1 else 0)), dc_burn, Color("ff8a6a"), 8, HORIZONTAL_ALIGNMENT_CENTER, 236)
+	elif hot: txt(Vector2(236, 200 + (10 if np > 1 else 0)), "РУНЫ ВСПЫХИВАЮТ. ПРОЧТЕНО", GOLD, 8, HORIZONTAL_ALIGNMENT_CENTER, 236)
+	else: txt(Vector2(236, 200 + (10 if np > 1 else 0)), "Фонарь светит на %d буквы" % dc_lamp, Color("958aa6"), 8, HORIZONTAL_ALIGNMENT_CENTER, 236)
+	panel(DC_L); txt(DC_L.position + Vector2(0, 14), "<", PAPER, 8, HORIZONTAL_ALIGNMENT_CENTER, DC_L.size.x)
+	panel(DC_R); txt(DC_R.position + Vector2(0, 14), ">", PAPER, 8, HORIZONTAL_ALIGNMENT_CENTER, DC_R.size.x)
+	panel(DC_BTN, Color("2a2036f4") if dc_hov else Color("16121ef4"), GOLD if dc_hov else Color("54452f")); txt(DC_BTN.position + Vector2(0, 14), "ПРОЧЕСТЬ", GOLD, 8, HORIZONTAL_ALIGNMENT_CENTER, DC_BTN.size.x)
+	if dc_hint != "": draw_multiline_string(font, Vector2(240, 246), dc_hint, HORIZONTAL_ALIGNMENT_CENTER, 228, 8, -1, Color("b8a888"))
+	txt(Vector2(0, 264), "A / D или колесо: крутить     E: прочесть     X / ПКМ: убрать", Color("958aa6"), 8, HORIZONTAL_ALIGNMENT_CENTER, 480)
+
+# ---------------- пауза
+const HOW := [["WASD", "ходить"], ["E", "говорить, читать, открывать"], ["ЛКМ / J", "атака, можно зажать"], ["ПРОБЕЛ", "рывок"], ["ПКМ / K", "первый навык"], ["Q", "второй навык"], ["TAB", "следующий герой"], ["1 - 4", "выбрать героя"], ["L", "записки"],
 	["E / ПРОБЕЛ / ЛКМ", "дальше в разговоре"], ["W / S, затем E", "выбрать ответ, или цифрой 1 - 3"], ["X / ПКМ", "бросить чтение объявлений"], ["ПРОБЕЛ, ENTER", "выбор партии: взять героя, начать"], ["ESC", "пауза"], ["F11", "полный экран"]]
 func _wood(r: Rect2) -> void:
 	draw_rect(r.grow(3), INK); draw_rect(r.grow(2), Color("4a2e1f")); draw_rect(r, Color("231713"))
@@ -623,15 +853,16 @@ func _pause() -> void:
 	draw_rect(Rect2(0, 0, 480, 270), Color(0.01, 0.005, 0.03, 0.72))
 	match page:
 		"how", "ach":
-			_wood(Rect2(24, 36, 432, 194)); txt(Vector2(0, 28), "КАК ИГРАТЬ" if page == "how" else "ДОСТИЖЕНИЯ  %d / %d" % [main.achs.size(), Story.ACHS.size()], GOLD, 24, HORIZONTAL_ALIGNMENT_CENTER, 480)
+			_wood(Rect2(24, 36, 432, 194)); txt(Vector2(0, 28), "КАК ИГРАТЬ" if page == "how" else "ДОСТИЖЕНИЯ  %d / %d" % [main.achs.size(), Story.ACHS.size() + Story.ACHS2.size() + Story.ACHS3.size()], GOLD, 24, HORIZONTAL_ALIGNMENT_CENTER, 480)
 			if page == "how":
 				for i in HOW.size():
-					var y := 43.0 + i * 13; var w := font.get_string_size(HOW[i][0], 0, -1, 8).x + 10
+					var y := 43.0 + i * 12; var w := font.get_string_size(HOW[i][0], 0, -1, 8).x + 10
 					draw_rect(Rect2(186 - w, y, w, 11), INK); draw_rect(Rect2(187 - w, y, w - 2, 9), Color("4b4a60")); draw_rect(Rect2(187 - w, y, w - 2, 1), Color("8a8ca4"))
 					txt(Vector2(191 - w, y + 8), HOW[i][0], Color("fff0b4")); txt(Vector2(198, y + 8), HOW[i][1], PAPER)
 			else:
-				for i in Story.ACHS.size():
-					var a = Story.ACHS[i]; var on: bool = main.achs.has(a[0]); var r := Rect2(32 + (i % 2) * 211, 42 + (i / 2) * 31, 205, 27)
+				var AL: Array = [Story.ACHS, Story.ACHS2, Story.ACHS3][ach_pg]
+				for i in AL.size():
+					var a = AL[i]; var on: bool = main.achs.has(a[0]); var r := Rect2(32 + (i % 2) * 211, 42 + (i / 2) * 31, 205, 27)
 					draw_rect(r, Color("3c281d") if on else Color("17100f")); draw_rect(r, GOLD if on else Color("3a2c26"), false, 1.0)
 					_cup(r.position + Vector2(7, 6), on); txt(r.position + Vector2(28, 11), a[1], Color("ffe274") if on else Color("7a7068")); txt(r.position + Vector2(28, 22), a[2], PAPER if on else Color("5c544e"))
 		"main":

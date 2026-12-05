@@ -26,11 +26,6 @@ var dashv := Vector2.ZERO
 var kb := Vector2.ZERO
 var rage := 0.0
 var mark := 0.0
-var poison := 0.0   # яд от Склянки тихой смерти
-var pois_t := 0.0
-var shield := 0.0   # щит от Серпа жатвы
-var art_n := 0       # счётчик ударов для артефактов
-var art_last = null  # последняя цель (Склянка)
 var life := -1.0
 var path: Array = []
 var path_t := 0.0
@@ -59,6 +54,7 @@ var tele := 0.0
 var dieT := 0.0
 var wet := false   # стоит в луже (для брызг при входе)
 var spr: Sprite2D
+var crawl := false   # ползком по вентиляции: лист crawl_<ключ>.png, 6 кадров
 var mat: ShaderMaterial
 
 func setup(m, k: String, t: int, pos: Vector2, o := {}) -> void:
@@ -66,9 +62,23 @@ func setup(m, k: String, t: int, pos: Vector2, o := {}) -> void:
 	for q in o: set(q, o[q])
 	maxhp = hp
 	spr = Sprite2D.new()
-	spr.texture = main.tex(k); spr.hframes = 15; spr.vframes = 4; spr.centered = false
+	spr.texture = main.tex(k); spr.hframes = 15; spr.vframes = rows_of(spr.texture, 15); spr.centered = false
 	mat = ShaderMaterial.new(); mat.shader = main.unit_shader; spr.material = mat
 	add_child(spr); tick(0.0)
+
+func set_crawl(on: bool) -> void:
+	if on == crawl or not ResourceLoader.exists("res://assets/crawl_%s.png" % key): return
+	crawl = on; spr.texture = main.tex(("crawl_" if on else "") + key); spr.hframes = 6 if on else 15; spr.vframes = rows_of(spr.texture, spr.hframes); spr.frame = 0
+
+## строк в листе: 4 (ЮВ ЮЗ СЗ СВ) или 8 (+ Ю З С В по экрану)
+func rows_of(t: Texture2D, hf: int) -> int: return maxi(1, int(round(float(t.get_height()) / (float(t.get_width()) / hf))))
+
+## строка листа по взгляду: 8 секторов по 45 градусов; у старых листов из 4 строк - 4 сектора
+const OCT := [0, 4, 1, 5, 2, 6, 3, 7]   # сектор от +x мира по кругу -> строка листа
+func dir_row() -> int:
+	if spr.vframes >= 8: return OCT[posmod(int(round(face.angle() / (PI / 4))), 8)]
+	if absf(face.x) >= absf(face.y): return 0 if face.x > 0 else 2
+	return 1 if face.y > 0 else 3
 
 func play_attack() -> void:
 	attack_t = 0.3; at = 0.0
@@ -79,14 +89,13 @@ func tick(dt: float) -> void:
 	if regen_t > 0:   # регенерация разгоняется: от 0,5% до 4% здоровья в секунду за 30 секунд
 		if not down and not dead: hp = minf(maxhp, hp + maxhp * (0.005 + 0.035 * (1.0 - regen_t / 30.0)) * dt)
 		regen_t = maxf(0, regen_t - dt)
-	var row := 0
-	if absf(face.x) >= absf(face.y): row = 0 if face.x > 0 else 2
-	else: row = 1 if face.y > 0 else 3
+	var row := dir_row()
 	var fr := 0
-	if attack_t > 0: fr = 10 + mini(4, int((0.3 - attack_t) / 0.06))
+	if crawl: fr = int(at * 5) % 6 if moving else 0; spr.frame = row * 6 + fr
+	elif attack_t > 0: fr = 10 + mini(4, int((0.3 - attack_t) / 0.06))
 	elif moving: fr = 4 + int(at * 10) % 6
 	else: fr = int(at * 4) % 4
-	spr.frame = row * 15 + fr
+	if not crawl: spr.frame = row * 15 + fr
 	position = main.w2s(p).round()
 	if down or dead:
 		spr.rotation = lerpf(spr.rotation, PI / 2, minf(1, dt * 12)); spr.position = Vector2(36, -38)
@@ -96,6 +105,7 @@ func tick(dt: float) -> void:
 		dieT += dt; modulate.a = clampf(1.0 - dieT * 2, 0.2, 1)
 	mat.set_shader_parameter("feet", position)
 	mat.set_shader_parameter("feet_d", (p.x + p.y) * 0.61237)
+	main.unit_chunk(self)
 	var l = main.light_at(p)
 	mat.set_shader_parameter("light", Vector3(l.r, l.g, l.b))
 	mat.set_shader_parameter("flash", flash)

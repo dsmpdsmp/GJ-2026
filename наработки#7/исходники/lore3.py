@@ -79,8 +79,18 @@ def clerk(p):
     b=p['bob'];H=(1.5,0,43+b);rh,_,lh,_=hands(p,(8,-8,24),(1,0,0),(8,8,24))
     o=[cone((0,0,.5),(0,0,34+b),8.8,5.4,'teal',.8,7),torso(b,'teal',(5.6,7,8.5),28),tor((0,0,22+b),6.8,1.2,'leather'),ell((0,0,36.4+b),(7,8.4,2.6),'white')]+arm((0,-7,32+b),rh,'teal','teal',2.7,'skin',-1)+arm((0,7,32+b),lh,'teal','teal',2.7,'skin')
     return o+[ell(H,(6.6,6.4,7.4),'skin'),ell((-1.4,0,43+b),(6.8,7,7.4),'fur'),ell((0,0,49+b),(8.6,8.2,2.6),'dred'),ell((-2,0,50.4+b),(6.4,6.4,2.8),'dred'),ell((8.4,0,42+b),1.2,'skin'),box((9.6,0,25+b),(.7,5.4,4),'white',.2,ry(-.35))]+eyepair(H,2.6,6,1,'human')
+def rogue_old(p):   # прежний плут в капюшоне (из наработок#5): на нём держится лист разведчика
+
+    b=p['bob']-1;H=(2,0,43+b);rh,rw,lh,lw=hands(p,(8,-10,20),(.9,.1,.35),(8,10,20),(.9,-.1,.35))
+    o=legs(p,'black','dleather',2.9)+[torso(b,'black',(5.4,6.6,9)),cone((0,0,11+b*.5),(0,0,23+b),7.6,5.4,'black',1.5,6),tor((0,0,21+b),5.9,1.4,'leather'),cap((4.5,6,33+b),(5.5,-5,22+b),1.1,1.1,'leather')]
+    for k in(-3,0,3):o.append(cap((5.8,k,23+b),(6.4,k,19+b),1,.6,'steel'))
+    o+=arm((0,-7,32+b),rh,'black','dleather',2.4,'dleather',-1)+arm((0,7,32+b),lh,'black','dleather',2.4,'dleather')
+    hood=sub(ell((0,0,44.5+b),(9,8.8,9.4),'dred'),ell((7.4,0,43+b),(6.4,5.8,6.6),'dred'))
+    o+=[hood,cap((-5,0,50+b),(-11,0,51+b),4,.6,'dred'),ell((1.5,0,43+b),(6.6,6.4,7),'void'),ell((6.2,0,39.4+b),(3,4.6,2.8),'black')]+eyepair((1.5,0,43+b),2.6,6,.9,'angry','e_y2')
+    o+=[ell((0,0,36.5+b),(7.6,8.4,3),'red'),cap((-5,4,36+b),(-13,7,29+b+math.sin(p['t'])*2),2.2,1.6,'red'),cap((-13,7,29+b+math.sin(p['t'])*2),(-18,8,22+b-math.sin(p['t'])*2),1.8,.6,'red'),cape('black',34+b,9,7,sway=math.sin(p['t'])*.7)]
+    return o+blade(rh,rw,12,1.4,guard='rust')+blade(lh,lw,12,1.4,guard='rust')
 def scout(p):
-    o=rogue(p)
+    o=rogue_old(p)
     for q in o:
         n=MATS[q.m]['name']
         if n=='dred':q.m=MI['dgreen']
